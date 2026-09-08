@@ -8011,6 +8011,86 @@ CIRGenModule::getGlobalVisibilityAttrFromDecl(const Decl *decl) {
   }
   return cirVisibility;
 }
+void CIRGenModule::emitRecordStorageLayouts() {
+  llvm::SmallVector<mlir::Attribute> records;
+  // Identity formation can materialize another specialization. Move each
+  // completed lowering fact out before calling it, and visit newly queued facts.
+  for (size_t index = 0; index < recordStorageLayouts.size(); ++index) {
+    CIRRecordStorageLayout layout = std::move(recordStorageLayouts[index]);
+    auto identity = recordDeclIdentity(*this, layout.decl);
+    if (!identity || identity->empty())
+      continue;
+    llvm::SmallVector<mlir::Attribute> members;
+    bool complete = true;
+    for (const auto &member : layout.members) {
+      auto memberID = member.field
+                          ? fieldDeclIdentity(*this, member.field)
+                          : recordDeclIdentity(*this, member.base);
+      if (!memberID || memberID->empty()) {
+        complete = false;
+        break;
+      }
+      mlir::NamedAttrList entry;
+      entry.set("kind", builder.getStringAttr(member.kind));
+      entry.set("decl_id", builder.getStringAttr(*memberID));
+      entry.set("has_storage", builder.getBoolAttr(member.storageIndex.has_value()));
+      if (member.storageIndex)
+        entry.set("storage_index", builder.getI64IntegerAttr(*member.storageIndex));
+      entry.set("offset_bits", builder.getI64IntegerAttr(member.offsetBits));
+      entry.set("size_bits", builder.getI64IntegerAttr(member.sizeBits));
+      if (member.kind == "bitfield") {
+        entry.set("bitfield_signed", builder.getBoolAttr(member.bitfieldSigned));
+        entry.set("storage_bit_offset", builder.getI64IntegerAttr(member.storageBitOffset));
+        entry.set("storage_size_bits", builder.getI64IntegerAttr(member.storageSizeBits));
+        entry.set("storage_bit_size", builder.getI64IntegerAttr(member.storageBitSize));
+      }
+      members.push_back(entry.getDictionary(&getMLIRContext()));
+    }
+    // Missing source identity is missing evidence, never an ordinal alias or
+    // a partial map. Consumers requiring this record must reject its absence.
+    if (!complete)
+      continue;
+    llvm::SmallVector<mlir::Attribute> slots;
+    for (auto [slotIndex, slot] : llvm::enumerate(layout.slots)) {
+      mlir::NamedAttrList entry;
+      entry.set("index", builder.getI64IntegerAttr(slotIndex));
+      entry.set("type", mlir::TypeAttr::get(slot.type));
+      entry.set("offset_bytes", builder.getI64IntegerAttr(slot.offsetBytes));
+      entry.set("size_bytes", builder.getI64IntegerAttr(slot.sizeBytes));
+      entry.set("kind", builder.getStringAttr(slot.kind));
+      slots.push_back(entry.getDictionary(&getMLIRContext()));
+    }
+    llvm::SmallVector<mlir::Attribute> padding;
+    for (const auto &range : layout.padding) {
+      mlir::NamedAttrList entry;
+      entry.set("offset_bytes", builder.getI64IntegerAttr(range.offsetBytes));
+      entry.set("size_bytes", builder.getI64IntegerAttr(range.sizeBytes));
+      padding.push_back(entry.getDictionary(&getMLIRContext()));
+    }
+    mlir::NamedAttrList entry;
+    entry.set("record_type", mlir::TypeAttr::get(layout.type));
+    entry.set("record_usr", builder.getStringAttr(*identity));
+    entry.set("representation", builder.getStringAttr(
+                                    layout.baseRepresentation ? "base" : "complete"));
+    entry.set("size_bytes", builder.getI64IntegerAttr(layout.sizeBytes));
+    entry.set("alignment_bytes", builder.getI64IntegerAttr(layout.alignmentBytes));
+    entry.set("is_union", builder.getBoolAttr(layout.decl->isUnion()));
+    entry.set("zero_initializable", builder.getBoolAttr(layout.zeroInitializable));
+    entry.set("slots", builder.getArrayAttr(slots));
+    entry.set("members", builder.getArrayAttr(members));
+    entry.set("padding", builder.getArrayAttr(padding));
+    if (layout.unionStorageType)
+      entry.set("union_storage_type", mlir::TypeAttr::get(layout.unionStorageType));
+    records.push_back(entry.getDictionary(&getMLIRContext()));
+  }
+  recordStorageLayouts.clear();
+  mlir::NamedAttrList schema;
+  schema.set("version", builder.getI64IntegerAttr(1));
+  schema.set("records", builder.getArrayAttr(records));
+  theModule->setAttr("cir.record_storage_layouts",
+                     schema.getDictionary(&getMLIRContext()));
+}
+
 void CIRGenModule::release() {
   emitDeferred();
   emitVTablesOpportunistically();
@@ -8018,6 +8098,7 @@ void CIRGenModule::release() {
   diagnoseUnemittedSelectedDeclRoots();
   diagnoseUnemittedSelectedDeclDependencies();
   refreshExactRecordOperationIdentities();
+  emitRecordStorageLayouts();
 
   theModule->setAttr(cir::CIRDialect::getModuleLevelAsmAttrName(),
                      builder.getArrayAttr(globalScopeAsm));

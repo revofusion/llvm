@@ -65,6 +65,43 @@ class CIRGenCXXABI;
 
 enum ForDefinition_t : bool { NotForDefinition = false, ForDefinition = true };
 
+/// Exact lowering decisions retained until deferred declarations have their
+/// final identities. Slots are storage, not source declaration order.
+struct CIRRecordStorageLayout {
+  struct Slot {
+    mlir::Type type;
+    uint64_t offsetBytes;
+    uint64_t sizeBytes;
+    llvm::StringRef kind;
+  };
+  struct Member {
+    const FieldDecl *field = nullptr;
+    const CXXRecordDecl *base = nullptr;
+    llvm::StringRef kind;
+    std::optional<unsigned> storageIndex;
+    uint64_t offsetBits = 0;
+    uint64_t sizeBits = 0;
+    bool bitfieldSigned = false;
+    uint64_t storageBitOffset = 0;
+    uint64_t storageSizeBits = 0;
+    uint64_t storageBitSize = 0;
+  };
+  struct Padding {
+    uint64_t offsetBytes;
+    uint64_t sizeBytes;
+  };
+  const RecordDecl *decl = nullptr;
+  cir::RecordType type;
+  bool baseRepresentation = false;
+  bool zeroInitializable = false;
+  uint64_t sizeBytes = 0;
+  uint64_t alignmentBytes = 0;
+  mlir::Type unionStorageType;
+  llvm::SmallVector<Slot> slots;
+  llvm::SmallVector<Member> members;
+  llvm::SmallVector<Padding> padding;
+};
+
 /// This class organizes the cross-function state that is used while generating
 /// CIR code.
 class CIRGenModule : public CIRGenTypeCache {
@@ -227,6 +264,8 @@ private:
   llvm::SmallVector<mlir::NamedAttribute> recordLayoutEntries;
   /// Exact Clang RecordDecl identities keyed by module-unique CIR record name.
   llvm::SmallVector<mlir::NamedAttribute> recordDeclIdentityEntries;
+  llvm::SmallVector<CIRRecordStorageLayout, 0> recordStorageLayouts;
+  void emitRecordStorageLayouts();
   /// Records whose AST definition has no projected fields, bases, or vptr.
   llvm::SmallVector<mlir::NamedAttribute> emptyRecordSchemaEntries;
   /// Typed Objective-C protocol definition facts, materialized in release().
@@ -380,6 +419,9 @@ public:
   /// Queue a record layout entry for materialization in release().
   void addRecordLayout(mlir::StringAttr name, cir::RecordLayoutAttr attr) {
     recordLayoutEntries.push_back(mlir::NamedAttribute(name, attr));
+  }
+  void addRecordStorageLayout(CIRRecordStorageLayout layout) {
+    recordStorageLayouts.push_back(std::move(layout));
   }
   void addRecordDeclIdentity(mlir::StringAttr name, mlir::StringAttr identity) {
     // A record can first be materialized while an implicit specialization is

@@ -1109,6 +1109,71 @@ void CXXABILoweringPass::runOnOperation() {
   if (failed(mlir::applyPartialConversion(ops, target, std::move(patterns))))
     signalPassFailure();
 
+  // ModuleOp is legal during dialect conversion, but its producer storage
+  // witnesses contain exact TypeAttrs just like operation metadata. Transport
+  // them through the same converter; matching restored names would lose the
+  // identity of nested ABI-converted records.
+  if (mlir::Attribute storage = mod->getAttr("cir.record_storage_layouts")) {
+    auto converted = mlir::dyn_cast<mlir::DictionaryAttr>(
+        rewriteAttribute(typeConverter, ctx, storage));
+    auto records =
+        converted ? converted.getAs<mlir::ArrayAttr>("records") : nullptr;
+    auto matchesSize = [&](mlir::Type type, mlir::IntegerAttr size) {
+      return type && size && size.getInt() >= 0 &&
+             dataLayout.getTypeSize(type).getFixedValue() ==
+                 static_cast<uint64_t>(size.getInt());
+    };
+    bool valid = static_cast<bool>(records);
+    if (records) {
+      for (mlir::Attribute value : records) {
+        auto record = mlir::dyn_cast<mlir::DictionaryAttr>(value);
+        auto type = record ? record.getAs<mlir::TypeAttr>("record_type") : nullptr;
+        auto recordType = type
+                              ? mlir::dyn_cast<cir::RecordType>(type.getValue())
+                              : cir::RecordType{};
+        auto slots = record ? record.getAs<mlir::ArrayAttr>("slots") : nullptr;
+        auto alignment =
+            record ? record.getAs<mlir::IntegerAttr>("alignment_bytes") : nullptr;
+        if (!recordType || !recordType.isComplete() || !slots || !alignment ||
+            slots.size() != recordType.getNumElements() ||
+            !matchesSize(type.getValue(),
+                         record.getAs<mlir::IntegerAttr>("size_bytes")) ||
+            dataLayout.getTypeABIAlignment(type.getValue()) !=
+                static_cast<uint64_t>(alignment.getInt())) {
+          valid = false;
+          break;
+        }
+        for (mlir::Attribute slotValue : slots) {
+          auto slot = mlir::dyn_cast<mlir::DictionaryAttr>(slotValue);
+          auto slotType = slot ? slot.getAs<mlir::TypeAttr>("type") : nullptr;
+          auto index = slot ? slot.getAs<mlir::IntegerAttr>("index") : nullptr;
+          auto offset =
+              slot ? slot.getAs<mlir::IntegerAttr>("offset_bytes") : nullptr;
+          if (!slotType || !index || !offset || index.getInt() < 0 ||
+              static_cast<uint64_t>(index.getInt()) >= recordType.getNumElements() ||
+              recordType.getMembers()[index.getInt()] != slotType.getValue() ||
+              offset.getInt() < 0 ||
+              static_cast<uint64_t>(offset.getInt()) !=
+                  (recordType.isUnion()
+                       ? 0
+                       : recordType.getElementOffset(dataLayout, index.getInt())) ||
+              !matchesSize(slotType.getValue(),
+                           slot.getAs<mlir::IntegerAttr>("size_bytes"))) {
+            valid = false;
+            break;
+          }
+        }
+      }
+    }
+    if (!valid) {
+      mod.emitError("CXX ABI conversion contradicts exact producer record "
+                    "storage layout metadata");
+      signalPassFailure();
+      return;
+    }
+    mod->setAttr("cir.record_storage_layouts", converted);
+  }
+
   typeConverter.restoreRecordTypeNames();
 }
 

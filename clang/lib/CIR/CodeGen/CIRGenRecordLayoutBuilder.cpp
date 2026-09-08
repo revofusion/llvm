@@ -93,6 +93,8 @@ struct CIRRecordLowering final {
 
   void lower(bool NonVirtualBaseType);
   void lowerUnion();
+  CIRRecordStorageLayout storageLayout(cir::RecordType type,
+                                       bool asBase);
 
   /// Determines if we need a packed llvm struct.
   void determinePacked(bool nvBaseType);
@@ -225,6 +227,9 @@ struct CIRRecordLowering final {
       unionPadding = padTy;
     } else {
       fieldTypes.push_back(padTy);
+      storageSlots.push_back({padTy, 0, static_cast<uint64_t>(size.getQuantity()),
+                              "padding"});
+      storagePadding.push_back({0, static_cast<uint64_t>(size.getQuantity())});
     }
   }
 
@@ -243,6 +248,9 @@ struct CIRRecordLowering final {
   llvm::DenseMap<const FieldDecl *, unsigned> fieldIdxMap;
   llvm::DenseMap<const CXXRecordDecl *, unsigned> nonVirtualBases;
   llvm::DenseMap<const CXXRecordDecl *, unsigned> virtualBases;
+  llvm::SmallVector<CIRRecordStorageLayout::Slot> storageSlots;
+  llvm::SmallVector<CIRRecordStorageLayout::Padding> storagePadding;
+  mlir::Type unionStorageType;
   cir::CIRDataLayout dataLayout;
 
   LLVM_PREFERRED_TYPE(bool)
@@ -1221,8 +1229,21 @@ void CIRRecordLowering::lower(bool nonVirtualBaseType) {
 
 void CIRRecordLowering::fillOutputFields() {
   for (const MemberInfo &member : members) {
-    if (member.data)
+    if (member.data) {
+      llvm::StringRef kind;
+      switch (member.kind) {
+      case MemberInfo::InfoKind::VFPtr: kind = "vptr"; break;
+      case MemberInfo::InfoKind::Base: kind = "base_storage"; break;
+      case MemberInfo::InfoKind::VBase: kind = "virtual_base_storage"; break;
+      case MemberInfo::InfoKind::Field:
+        kind = member.fieldDecl ? "field_storage" : "padding";
+        break;
+      }
+      storageSlots.push_back(
+          {member.data, static_cast<uint64_t>(member.offset.getQuantity()),
+           static_cast<uint64_t>(getSize(member.data).getQuantity()), kind});
       fieldTypes.push_back(member.data);
+    }
     if (member.kind == MemberInfo::InfoKind::Field) {
       if (member.fieldDecl)
         fieldIdxMap[member.fieldDecl->getCanonicalDecl()] =
@@ -1232,6 +1253,7 @@ void CIRRecordLowering::fillOutputFields() {
         assert(member.fieldDecl &&
                "member.data is a nullptr so member.fieldDecl should not be");
         setBitFieldInfo(member.fieldDecl, member.offset, fieldTypes.back());
+        storageSlots.back().kind = "bitfield_storage";
       }
     } else if (member.kind == MemberInfo::InfoKind::Base) {
       nonVirtualBases[member.cxxRecordDecl] = fieldTypes.size() - 1;
@@ -1239,6 +1261,71 @@ void CIRRecordLowering::fillOutputFields() {
       virtualBases[member.cxxRecordDecl] = fieldTypes.size() - 1;
     }
   }
+}
+
+CIRRecordStorageLayout
+CIRRecordLowering::storageLayout(cir::RecordType type, bool asBase) {
+  CIRRecordStorageLayout out;
+  out.decl = recordDecl;
+  out.type = type;
+  out.baseRepresentation = asBase;
+  out.zeroInitializable =
+      asBase ? zeroInitializableAsBase : zeroInitializable;
+  out.sizeBytes = getSize(type).getQuantity();
+  out.alignmentBytes = getAlignment(type).getQuantity();
+  out.unionStorageType = unionStorageType;
+  out.slots = storageSlots;
+  out.padding = storagePadding;
+  if (unionPadding) {
+    const uint64_t bytes = getSize(unionPadding).getQuantity();
+    out.padding.push_back({out.sizeBytes - bytes, bytes});
+  }
+  for (const FieldDecl *field : recordDecl->fields()) {
+    CIRRecordStorageLayout::Member member;
+    member.field = field;
+    member.kind = field->isBitField() ? "bitfield" : "field";
+    auto slot = fieldIdxMap.find(field->getCanonicalDecl());
+    if (slot != fieldIdxMap.end())
+      member.storageIndex = slot->second;
+    member.offsetBits = astRecordLayout.getFieldOffset(field->getFieldIndex());
+    member.sizeBits = field->isBitField()
+                          ? field->getBitWidthValue()
+                          : astContext.getTypeSize(field->getType());
+    if (field->isBitField()) {
+      auto info = bitFields.find(field->getCanonicalDecl());
+      if (info != bitFields.end()) {
+        member.storageBitOffset = info->second.offset;
+        member.storageSizeBits = info->second.storageSize;
+        member.storageBitSize = info->second.size;
+        member.bitfieldSigned = info->second.isSigned;
+      }
+    }
+    out.members.push_back(member);
+  }
+  auto addBase = [&](const CXXRecordDecl *base, bool isVirtual) {
+    CIRRecordStorageLayout::Member member;
+    member.base = base;
+    member.kind = isVirtual ? "virtual_base" : "base";
+    const auto &mapping = isVirtual ? virtualBases : nonVirtualBases;
+    auto slot = mapping.find(base);
+    if (slot != mapping.end())
+      member.storageIndex = slot->second;
+    member.offsetBits = astContext.toBits(
+        isVirtual ? astRecordLayout.getVBaseClassOffset(base)
+                  : astRecordLayout.getBaseClassOffset(base));
+    member.sizeBits = astContext.toBits(
+        astContext.getASTRecordLayout(base).getNonVirtualSize());
+    out.members.push_back(member);
+  };
+  if (cxxRecordDecl) {
+    for (const CXXBaseSpecifier &base : cxxRecordDecl->bases())
+      if (!base.isVirtual())
+        addBase(base.getType()->getAsCXXRecordDecl(), false);
+    if (!asBase)
+      for (const CXXBaseSpecifier &base : cxxRecordDecl->vbases())
+        addBase(base.getType()->getAsCXXRecordDecl(), true);
+  }
+  return out;
 }
 
 RecordDecl::field_iterator
@@ -1560,6 +1647,10 @@ void CIRRecordLowering::insertPadding() {
       continue;
     CharUnits offset = member.offset;
     assert(offset >= size);
+    if (offset > size)
+      storagePadding.push_back(
+          {static_cast<uint64_t>(size.getQuantity()),
+           static_cast<uint64_t>((offset - size).getQuantity())});
     // Insert padding if we need to.
     if (offset !=
         size.alignTo(packed ? CharUnits::One() : getAlignment(member.data)))
@@ -1617,6 +1708,7 @@ CIRGenTypes::computeRecordLayout(const RecordDecl *rd, cir::RecordType *ty) {
           baseLowering.fieldTypes, baseLowering.packed, baseLowering.padded,
           baseIdentifier);
       // TODO(cir): add something like addRecordTypeName
+      cgm.addRecordStorageLayout(baseLowering.storageLayout(baseTy, true));
 
       // BaseTy and Ty must agree on their packedness for getCIRFieldNo to work
       // on both of them with the same index.
@@ -1631,6 +1723,9 @@ CIRGenTypes::computeRecordLayout(const RecordDecl *rd, cir::RecordType *ty) {
   assert(!cir::MissingFeatures::astRecordDeclAttr());
   ty->complete(lowering.fieldTypes, lowering.packed, lowering.padded,
                lowering.unionPadding);
+  cgm.addRecordStorageLayout(lowering.storageLayout(*ty, false));
+  if (baseTy && baseTy == *ty)
+    cgm.addRecordStorageLayout(lowering.storageLayout(baseTy, true));
 
   // Queue ABI metadata for the module-level cir.record_layouts attribute.
   if (ty->getName()) {
@@ -1770,6 +1865,9 @@ void CIRRecordLowering::lowerUnion() {
     // proves that the union is not zero-initializable. That property is
     // independent of both the source-member schema and the physical storage
     // type selected below.
+    storageSlots.push_back(
+        {fieldType, 0, static_cast<uint64_t>(getSize(fieldType).getQuantity()),
+         "union_alternative"});
     fieldTypes.push_back(fieldType);
 
     // Compute zero-initializable status. A pointer-to-data-member can have a
@@ -1800,6 +1898,7 @@ void CIRRecordLowering::lowerUnion() {
     storageType = getByteArrayType(layoutSize);
   else
     appendPaddingBytes(layoutSize - getSize(storageType));
+  unionStorageType = storageType;
 
   // Set packed if we need it.
   if (!layoutSize.isMultipleOf(getAlignment(storageType)))

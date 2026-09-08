@@ -2399,6 +2399,23 @@ void LoweringPreparePass::lowerStoreOfConstAggregate(cir::StoreOp op) {
   cir::GlobalOp gv = getOrCreateConstAggregateGlobal(builder, op.getLoc(),
                                                      baseName, ty, constant);
   cir::copyDiscardableAttrs(constOp.getOperation(), gv.getOperation());
+  // This global is an immutable storage template for the replaced store.
+  // Zero bytes do not select an active union member or complete an object's
+  // lifetime. Preserve that distinction rather than inventing a field-wise
+  // semantic initializer when the source aggregate has bases or padding.
+  cir::CIRDataLayout storageLayout(mlirModule);
+  mlir::NamedAttrList storage;
+  storage.set("version", builder.getI64IntegerAttr(1));
+  storage.set("kind", builder.getStringAttr(
+                          mlir::isa<cir::ZeroAttr>(constant)
+                              ? "raw_zero_storage"
+                              : "semantic_aggregate"));
+  storage.set("storage_type", mlir::TypeAttr::get(ty));
+  storage.set("size_bytes", builder.getI64IntegerAttr(
+                                storageLayout.getTypeAllocSize(ty).getFixedValue()));
+  storage.set("alignment_bytes", builder.getI64IntegerAttr(
+                                     storageLayout.layout.getTypeABIAlignment(ty)));
+  gv->setAttr("cir.const_storage", storage.getDictionary(&getContext()));
   // A value-initialized member pointer has no initializer expression, so the
   // constant carries no target identity to copy. The alloca this store
   // initializes was annotated from the variable's declared type, and the CIR
