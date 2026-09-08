@@ -349,6 +349,10 @@ void CIRGenModule::emitCXXGlobalVarDeclInit(const VarDecl *varDecl,
   CIRGenFunction cgf{*this, builder, true};
   llvm::SaveAndRestore<CIRGenFunction *> savedCGF(curCGF, &cgf);
   curCGF->curFn = addr;
+  // Global initializer temporaries are owned by this exact declaration, not
+  // a FunctionDecl. Keep the AST owner alongside the symbolic GlobalOp owner
+  // so declaration-indexed lifetime identities can traverse its initializer.
+  curCGF->curCodeDecl = varDecl;
 
   CIRGenFunction::SourceLocRAIIObject fnLoc{cgf,
                                             getLoc(varDecl->getLocation())};
