@@ -1068,7 +1068,8 @@ public:
                                /*isVolatile=*/false,
                                /*is_nontemporal=*/false,
                                /*alignment=*/mlir::IntegerAttr(),
-                               cir::SyncScopeKindAttr(), cir::MemOrderAttr());
+                               cir::SyncScopeKindAttr(), cir::MemOrderAttr(),
+                               /*ast_automatic_object_completion=*/mlir::DictionaryAttr());
         }
 
         // Reload the value from the temporary alloca in the destination block.
@@ -1420,7 +1421,8 @@ public:
                                /*isVolatile=*/false,
                                /*is_nontemporal=*/false,
                                /*alignment=*/mlir::IntegerAttr(),
-                               cir::SyncScopeKindAttr(), cir::MemOrderAttr());
+                               cir::SyncScopeKindAttr(), cir::MemOrderAttr(),
+                               /*ast_automatic_object_completion=*/mlir::DictionaryAttr());
           rewriter.replaceOpWithNewOp<cir::BrOp>(exit.exitOp, cleanupEntry);
 
           // If the exit terminator creation failed, we're going to end up with

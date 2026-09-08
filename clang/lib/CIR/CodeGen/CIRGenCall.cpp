@@ -97,7 +97,21 @@ void CIRGenFunction::emitAggregateStore(mlir::Value value, Address dest) {
   // scope as the value, don't make assumptions about current insertion point.
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointAfter(value.getDefiningOp());
-  builder.createStore(*currSrcLoc, value, dest);
+  cir::StoreOp store = builder.createStore(*currSrcLoc, value, dest);
+  if (!currVarDecl || !getContext().getLangOpts().ElideConstructors ||
+      !currVarDecl->isNRVOVariable() ||
+      currVarDecl->getType().isDestructedType() != QualType::DK_cxx_destructor)
+    return;
+
+  // Completion belongs to this declaration's exact initializer destination,
+  // not to every store sharing its underlying return allocation.
+  auto local = localDeclMap.find(currVarDecl);
+  if (local == localDeclMap.end() ||
+      local->second.getPointer() != dest.getPointer() ||
+      store.getAddr() != dest.getPointer())
+    return;
+  if (auto identity = getCXXAutomaticObjectIdentity(currVarDecl, dest))
+    store.setAstAutomaticObjectCompletionAttr(*identity);
 }
 
 static void addAttributesFromFunctionProtoType(CIRGenBuilderTy &builder,

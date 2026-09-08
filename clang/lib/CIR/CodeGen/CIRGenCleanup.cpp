@@ -28,6 +28,55 @@ using namespace clang;
 using namespace clang::CIRGen;
 
 namespace {
+// Keep this semantic preorder in lockstep with the exporter's
+// CxxBindTemporaryDeclarationOrdinalFinder. A shared default expression owns
+// one declaration ordinal; each evaluation still receives its own instance.
+class BindTemporaryDeclarationOrdinalIndexer
+    : public RecursiveASTVisitor<BindTemporaryDeclarationOrdinalIndexer> {
+public:
+  explicit BindTemporaryDeclarationOrdinalIndexer(
+      llvm::DenseMap<const CXXBindTemporaryExpr *, uint64_t> &index,
+      llvm::DenseMap<const MaterializeTemporaryExpr *, uint64_t> &materialized)
+      : index(index), materialized(materialized) {}
+
+  bool VisitCXXBindTemporaryExpr(CXXBindTemporaryExpr *temporary) {
+    index.try_emplace(temporary, index.size());
+    return true;
+  }
+  bool VisitMaterializeTemporaryExpr(MaterializeTemporaryExpr *temporary) {
+    materialized.try_emplace(temporary, materialized.size());
+    return true;
+  }
+  bool TraverseCXXDefaultArgExpr(CXXDefaultArgExpr *argument) {
+    return TraverseStmt(argument->getExpr());
+  }
+  bool TraverseCXXDefaultInitExpr(CXXDefaultInitExpr *initializer) {
+    return TraverseStmt(initializer->getExpr());
+  }
+  bool TraverseInitListExpr(InitListExpr *initializer) {
+    if (!initializer->isSemanticForm())
+      initializer = initializer->getSemanticForm();
+    return initializer && TraverseSynOrSemInitListExpr(initializer);
+  }
+  bool TraverseDecl(Decl *declaration) {
+    if (llvm::isa_and_nonnull<FunctionDecl, RecordDecl>(declaration))
+      return true;
+    return RecursiveASTVisitor<
+        BindTemporaryDeclarationOrdinalIndexer>::TraverseDecl(declaration);
+  }
+  bool TraverseBlockExpr(BlockExpr *) { return true; }
+  bool TraverseLambdaExpr(LambdaExpr *lambda) {
+    for (Expr *capture : lambda->capture_inits())
+      if (!TraverseStmt(capture))
+        return false;
+    return true;
+  }
+
+private:
+  llvm::DenseMap<const CXXBindTemporaryExpr *, uint64_t> &index;
+  llvm::DenseMap<const MaterializeTemporaryExpr *, uint64_t> &materialized;
+};
+
 /// Return true if the expression tree contains an AbstractConditionalOperator
 /// (ternary ?:), which is the only construct whose CIR codegen calls
 /// ConditionalEvaluation::beginEvaluation() and thus causes cleanups to be
@@ -54,8 +103,10 @@ public:
 class AutomaticObjectDeclarationOrdinalFinder
     : public RecursiveASTVisitor<AutomaticObjectDeclarationOrdinalFinder> {
 public:
-  explicit AutomaticObjectDeclarationOrdinalFinder(const VarDecl *target)
-      : target(target) {}
+  explicit AutomaticObjectDeclarationOrdinalFinder(
+      const VarDecl *target,
+      llvm::DenseMap<const VarDecl *, uint64_t> *index = nullptr)
+      : target(target), index(index) {}
 
   bool shouldVisitImplicitCode() const { return true; }
 
@@ -66,7 +117,9 @@ public:
     const VarDecl *canonical = variable->getCanonicalDecl();
     if (!seen.insert(canonical).second)
       return true;
-    if (canonical == target->getCanonicalDecl())
+    if (index)
+      index->try_emplace(canonical, nextOrdinal);
+    if (target && canonical == target->getCanonicalDecl())
       ordinal = nextOrdinal;
     ++nextOrdinal;
     return true;
@@ -88,9 +141,50 @@ public:
 
 private:
   const VarDecl *target;
+  llvm::DenseMap<const VarDecl *, uint64_t> *index;
   llvm::DenseSet<const VarDecl *> seen;
   uint64_t nextOrdinal = 0;
   std::optional<uint64_t> ordinal;
+};
+
+class ArrayIndirectionExpressionOrdinalFinder
+    : public RecursiveASTVisitor<ArrayIndirectionExpressionOrdinalFinder> {
+public:
+  explicit ArrayIndirectionExpressionOrdinalFinder(
+      llvm::DenseMap<const UnaryOperator *, uint64_t> &index)
+      : index(index) {}
+
+  bool shouldVisitImplicitCode() const { return true; }
+
+  bool VisitUnaryOperator(UnaryOperator *expression) {
+    // Number every dereference, not only the constant-array sources that
+    // qualify for a marker. This is AST preorder, never CIR emission order.
+    if (expression->getOpcode() == UO_Deref)
+      index.try_emplace(expression, nextOrdinal++);
+    return true;
+  }
+
+  // Nested function/closure bodies have their own concrete function domain.
+  // Capture initializers still belong to the enclosing function body.
+  bool TraverseDecl(Decl *declaration) {
+    if (isa_and_nonnull<FunctionDecl>(declaration))
+      return true;
+    return RecursiveASTVisitor<
+        ArrayIndirectionExpressionOrdinalFinder>::TraverseDecl(declaration);
+  }
+  bool TraverseBlockExpr(BlockExpr *) { return true; }
+  bool TraverseLambdaExpr(LambdaExpr *lambda) {
+    if (!lambda)
+      return true;
+    for (Expr *captureInit : lambda->capture_inits())
+      if (captureInit && !TraverseStmt(captureInit))
+        return false;
+    return true;
+  }
+
+private:
+  llvm::DenseMap<const UnaryOperator *, uint64_t> &index;
+  uint64_t nextOrdinal = 0;
 };
 
 std::optional<uint64_t>
@@ -131,27 +225,109 @@ transferTemporaryIdentityToAutomaticObject(
 
 } // namespace
 
+std::optional<uint64_t> CIRGenFunction::getArrayIndirectionExpressionOrdinal(
+    const UnaryOperator *expression) {
+  const auto *function = dyn_cast_or_null<FunctionDecl>(curCodeDecl);
+  if (!expression || !function || !function->hasBody())
+    return std::nullopt;
+  if (arrayIndirectionIndexOwner != function) {
+    arrayIndirectionIndexOwner = nullptr;
+    arrayIndirectionExpressionOrdinals.clear();
+    ArrayIndirectionExpressionOrdinalFinder finder(
+        arrayIndirectionExpressionOrdinals);
+    if (!finder.TraverseStmt(const_cast<Stmt *>(function->getBody()))) {
+      arrayIndirectionExpressionOrdinals.clear();
+      return std::nullopt;
+    }
+    arrayIndirectionIndexOwner = function;
+  }
+  auto ordinal = arrayIndirectionExpressionOrdinals.find(expression);
+  if (ordinal == arrayIndirectionExpressionOrdinals.end())
+    return std::nullopt;
+  return ordinal->second;
+}
+
+void CIRGenFunction::setLocalDeclarationIdentity(
+    cir::AllocaOp alloca, const VarDecl *declaration) {
+  auto function = mlir::dyn_cast_or_null<cir::FuncOp>(curFn);
+  const auto *functionDecl = dyn_cast_or_null<FunctionDecl>(curCodeDecl);
+  if (!alloca || !declaration || !function || !functionDecl ||
+      !functionDecl->hasBody()) {
+    cgm.errorNYI(declaration ? declaration->getSourceRange() : SourceRange(),
+                 "local allocation has no exact owning FunctionDecl");
+    return;
+  }
+  if (localDeclarationIndexOwner != functionDecl) {
+    localDeclarationOrdinals.clear();
+    AutomaticObjectDeclarationOrdinalFinder finder(
+        nullptr, &localDeclarationOrdinals);
+    if (!finder.TraverseStmt(const_cast<Stmt *>(functionDecl->getBody()))) {
+      cgm.errorNYI(declaration->getSourceRange(),
+                   "local declaration preorder traversal failed");
+      return;
+    }
+    localDeclarationIndexOwner = functionDecl;
+  }
+  auto ordinal =
+      localDeclarationOrdinals.find(declaration->getCanonicalDecl());
+  if (ordinal == localDeclarationOrdinals.end()) {
+    cgm.errorNYI(declaration->getSourceRange(),
+                 "local allocation has no exact declaration preorder owner");
+    return;
+  }
+  mlir::NamedAttrList identity;
+  identity.set("function",
+               mlir::FlatSymbolRefAttr::get(function.getSymNameAttr()));
+  identity.set("declaration_ordinal",
+               builder.getI64IntegerAttr(ordinal->second));
+  alloca.setAstLocalDeclarationIdentityAttr(
+      identity.getDictionary(&getMLIRContext()));
+}
+
+bool CIRGenFunction::indexTemporaryDeclarations() {
+  const auto *function = dyn_cast_or_null<FunctionDecl>(curCodeDecl);
+  const auto *variable = dyn_cast_or_null<VarDecl>(curCodeDecl);
+  const Stmt *body = function && function->hasBody()
+                         ? function->getBody()
+                         : variable ? variable->getInit() : nullptr;
+  if (!body)
+    return false;
+  if (bindTemporaryIndexOwner != curCodeDecl) {
+    bindTemporaryIndexOwner = nullptr;
+    bindTemporaryDeclarationOrdinals.clear();
+    materializedTemporaryDeclarationOrdinals.clear();
+    BindTemporaryDeclarationOrdinalIndexer indexer(
+        bindTemporaryDeclarationOrdinals, materializedTemporaryDeclarationOrdinals);
+    if (const auto *constructor = dyn_cast_or_null<CXXConstructorDecl>(function))
+      for (const CXXCtorInitializer *initializer : constructor->inits())
+        if (initializer && initializer->getInit() &&
+            !indexer.TraverseStmt(initializer->getInit()))
+          return false;
+    if (!indexer.TraverseStmt(const_cast<Stmt *>(body)))
+      return false;
+    bindTemporaryIndexOwner = curCodeDecl;
+  }
+  return true;
+}
+
 std::optional<uint64_t> CIRGenFunction::getBindTemporaryDeclarationOrdinal(
     const CXXBindTemporaryExpr *temporary) {
-  if (!temporary)
+  if (!temporary || !indexTemporaryDeclarations())
     return std::nullopt;
-  auto [ordinal, inserted] = bindTemporaryDeclarationOrdinals.try_emplace(
-      temporary, nextBindTemporaryDeclarationOrdinal);
-  if (inserted)
-    ++nextBindTemporaryDeclarationOrdinal;
+  auto ordinal = bindTemporaryDeclarationOrdinals.find(temporary);
+  if (ordinal == bindTemporaryDeclarationOrdinals.end())
+    return std::nullopt;
   return ordinal->second;
 }
 
 std::optional<uint64_t>
 CIRGenFunction::getMaterializedTemporaryDeclarationOrdinal(
     const MaterializeTemporaryExpr *temporary) {
-  if (!temporary)
+  if (!temporary || !indexTemporaryDeclarations())
     return std::nullopt;
-  auto [ordinal, inserted] =
-      materializedTemporaryDeclarationOrdinals.try_emplace(
-          temporary, nextMaterializedTemporaryDeclarationOrdinal);
-  if (inserted)
-    ++nextMaterializedTemporaryDeclarationOrdinal;
+  auto ordinal = materializedTemporaryDeclarationOrdinals.find(temporary);
+  if (ordinal == materializedTemporaryDeclarationOrdinals.end())
+    return std::nullopt;
   return ordinal->second;
 }
 
@@ -587,7 +763,7 @@ bool CIRGenFunction::setMaterializedTemporaryObjectIdentity(
 
 
 std::optional<mlir::DictionaryAttr>
-CIRGenFunction::setCXXAutomaticObjectIdentity(const VarDecl *variable,
+CIRGenFunction::getCXXAutomaticObjectIdentity(const VarDecl *variable,
                                               Address address) {
   assert(variable && "automatic cleanup identity requires its VarDecl owner");
   cir::AllocaOp alloca = address.getUnderlyingAllocaOp();
@@ -669,6 +845,7 @@ CIRGenFunction::setCXXAutomaticObjectIdentity(const VarDecl *variable,
   identity.set("destructor_symbol",
                builder.getStringAttr(
                    cgm.getMangledName(GlobalDecl(destructor, Dtor_Complete))));
+  identity.set("raw_destructor_symbol", identity.get("destructor_symbol"));
 
   llvm::SmallString<256> destructorUSR;
   if (clang::index::generateUSRForDecl(destructor->getCanonicalDecl(),
@@ -769,8 +946,19 @@ CIRGenFunction::setCXXAutomaticObjectIdentity(const VarDecl *variable,
   }
   identity.set("requires_observed_constructor_call",
                builder.getBoolAttr(requiresObservedConstructorCall));
-  mlir::DictionaryAttr currentIdentity =
-      identity.getDictionary(&getMLIRContext());
+  return identity.getDictionary(&getMLIRContext());
+}
+
+std::optional<mlir::DictionaryAttr>
+CIRGenFunction::setCXXAutomaticObjectIdentity(const VarDecl *variable,
+                                              Address address) {
+  auto identity = getCXXAutomaticObjectIdentity(variable, address);
+  if (!identity)
+    return std::nullopt;
+  mlir::DictionaryAttr currentIdentity = *identity;
+  cir::AllocaOp alloca = address.getUnderlyingAllocaOp();
+  const VarDecl *canonicalVariable = variable->getCanonicalDecl();
+  CIRGenBuilderTy &builder = getBuilder();
   // The canonical declaration, rather than its USR or source spelling, owns
   // this association while CIRGen is running. Distinct NRVO declarations may
   // share the physical return slot, so its singular sidecar is removed on a
@@ -794,10 +982,11 @@ CIRGenFunction::setCXXAutomaticObjectIdentity(const VarDecl *variable,
       mlir::NamedAttrList transferredIdentity(temporaryIdentity);
       transferredIdentity.set(
           "transferred_to_automatic_decl_ordinal",
-          builder.getI64IntegerAttr(*declarationOrdinal));
-      if (hasDeclarationUSR) {
+          currentIdentity.getAs<mlir::IntegerAttr>("declaration_ordinal"));
+      if (auto declarationUSR =
+              currentIdentity.getAs<mlir::StringAttr>("declaration_usr")) {
         transferredIdentity.set("transferred_to_automatic_decl_usr",
-                                builder.getStringAttr(declarationUSR));
+                                declarationUSR);
       }
       transferredIdentities.push_back(
           transferredIdentity.getDictionary(&getMLIRContext()));

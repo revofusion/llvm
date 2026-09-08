@@ -572,17 +572,26 @@ public:
   unsigned counterMaterializedTemporaryIdentity = 0;
   unsigned counterCXXTemporaryObjectIdentity = 0;
   unsigned counterAggregateConditionalDestinationIdentity = 0;
-  // Declaration ordinals join CIR identities with an importer-side AST walk
-  // that numbers one node kind at a time. Bind-temporary and materialized
-  // temporary identities are therefore numbered from separate counters: one
-  // shared counter would let a MaterializeTemporaryExpr consume an ordinal
-  // the importer's CXXBindTemporaryExpr walk never sees.
+  // Bind-temporary declaration ordinals use semantic AST preorder, independent
+  // of codegen evaluation order. Materialized call-result identities retain a
+  // separate domain and cannot consume a bind-temporary ordinal.
   llvm::DenseMap<const clang::CXXBindTemporaryExpr *, uint64_t>
       bindTemporaryDeclarationOrdinals;
-  uint64_t nextBindTemporaryDeclarationOrdinal = 0;
+  const clang::Decl *bindTemporaryIndexOwner = nullptr;
   llvm::DenseMap<const clang::MaterializeTemporaryExpr *, uint64_t>
       materializedTemporaryDeclarationOrdinals;
-  uint64_t nextMaterializedTemporaryDeclarationOrdinal = 0;
+  bool indexTemporaryDeclarations();
+  const clang::FunctionDecl *localDeclarationIndexOwner = nullptr;
+  llvm::DenseMap<const clang::VarDecl *, uint64_t> localDeclarationOrdinals;
+  void setLocalDeclarationIdentity(cir::AllocaOp alloca,
+                                   const clang::VarDecl *declaration);
+  // Source-expression ordinals are cached per concrete FunctionDecl body,
+  // independently of emission order and of the dereference's result type.
+  const clang::FunctionDecl *arrayIndirectionIndexOwner = nullptr;
+  llvm::DenseMap<const clang::UnaryOperator *, uint64_t>
+      arrayIndirectionExpressionOrdinals;
+  std::optional<uint64_t>
+  getArrayIndirectionExpressionOrdinal(const clang::UnaryOperator *expression);
   std::string getCounterRefTmpAsString();
   std::string getCounterAggTmpAsString();
   std::string getMaterializedTemporaryInstanceToken();
@@ -2048,6 +2057,9 @@ public:
                                          Address address);
   bool setMaterializedTemporaryObjectIdentity(
       const MaterializeTemporaryExpr *temporary, Address address);
+  // Mint identity without attaching storage ownership or transferring temporaries.
+  std::optional<mlir::DictionaryAttr>
+  getCXXAutomaticObjectIdentity(const VarDecl *variable, Address address);
   std::optional<mlir::DictionaryAttr>
   setCXXAutomaticObjectIdentity(const VarDecl *variable, Address address);
   void attachConditionalTemporaryCleanupIdentities();

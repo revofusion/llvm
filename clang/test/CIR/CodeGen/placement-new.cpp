@@ -37,3 +37,18 @@ void test_reserved_placement_new(void *p) {
 // OGCG:         store ptr %[[ARG0:.*]], ptr %[[P]]
 // OGCG:         %[[PTR:.*]] = load ptr, ptr %[[P]]
 // OGCG:         call void @_ZN1AC1Ev(ptr {{.*}} %[[PTR]])
+
+using Callback = void (*)();
+struct ScalarStorage {
+  alignas(Callback) char bytes[sizeof(Callback)];
+};
+extern "C" void scalar_placement(ScalarStorage *owner, Callback value) {
+  ::new ((void *)&owner->bytes) Callback(value);
+}
+
+// CIR-LABEL: cir.func {{.*}} @scalar_placement(
+// CIR: %[[MEMBER:.*]] = cir.get_member {{.*}}ast_member_decl_usr = "{{.*}}@FI@bytes"
+// CIR: %[[ERASED:.*]] = cir.cast bitcast %[[MEMBER]]
+// CIR: %[[DEST:.*]] = cir.cast bitcast %[[ERASED]] {{.*}}ast_scalar_placement_new = {allocated_terminal_is_enum = false, allocated_type = [{{.*}}allocation_kind = "reserved_global_scalar_placement", allocator_usr = "{{[^"]+}}"{{.*}}result_schema = !cir.ptr<!cir.ptr<!cir.func<()>>>{{.*}}result_type = [{{.*}}source_schema = !cir.ptr<!void>
+// CIR-NOT: ast_constructor_call
+// CIR: cir.store {{.*}}, %[[DEST]]

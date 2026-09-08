@@ -239,6 +239,29 @@ def CIR_CastOp : CIR_Op<"cast", [
 
     - `bool_to_float`
 
+    The optional `ast_array_indirection_intent` dictionary is attached only to
+    `array_to_ptrdecay` of a genuine constant-array `UnaryOperator` `UO_Deref`
+    source, ignoring parentheses. Its `function` is the concrete CIR function
+    symbol and its nonnegative integer `expression_ordinal` indexes every
+    `UO_Deref` in Clang FunctionDecl-body preorder, including implicit code,
+    regardless of result type. Nested function and closure bodies are excluded;
+    lambda capture initializers remain in the enclosing function's domain.
+    Consumers independently resolve that exact expression and its complete
+    source array shape, retaining every rank and ABI size/alignment requirement.
+    This is a source view requirement, never proof of physical storage capacity.
+    A missing exact function or ordinal leaves the marker absent, never replaced
+    by source locations, qualified names, or type-spelling identity.
+
+    The exact pre-decay source SSA endpoint separately carries an
+    `ast_array_indirection_operands` array of dictionaries. An OpResult's
+    defining operation records `function`, `expression_ordinal`, and its exact
+    `result_index`. An entry argument of that same concrete function records
+    `function`, `expression_ordinal`, and `argument_index` in the FuncOp argument
+    attributes. Distinct expressions sharing an endpoint retain separate
+    entries; identical entries are deduplicated. No other block argument owner
+    is inferred. Consumers must reject missing or mismatched endpoint pairing;
+    transformations must not reconstruct it from pointer shape or capacity.
+
     Example:
 
     ```
@@ -249,8 +272,22 @@ def CIR_CastOp : CIR_Op<"cast", [
     ```
   }];
 
-  let arguments = (ins CIR_CastKind:$kind, CIR_AnyType:$src);
+  let arguments = (ins CIR_CastKind:$kind, CIR_AnyType:$src,
+                       DefaultValuedOptionalAttr<DictionaryAttr, "{}">:$ast_array_indirection_intent);
   let results = (outs CIR_AnyType:$result);
+
+  // Ordinary casts have no source-indirection requirement. ODS does not
+  // default the dictionary in its unwrapped-enum builder overloads.
+  let builders = [
+    OpBuilder<(ins "::mlir::Type":$result, "::cir::CastKind":$kind,
+                   "::mlir::Value":$src), [{
+      build($_builder, $_state, result, kind, src, ::mlir::DictionaryAttr{});
+    }]>,
+    OpBuilder<(ins "::mlir::TypeRange":$results, "::cir::CastKind":$kind,
+                   "::mlir::Value":$src), [{
+      build($_builder, $_state, results, kind, src, ::mlir::DictionaryAttr{});
+    }]>
+  ];
 
   let assemblyFormat = [{
     $kind $src `:` type($src) `->` type($result) attr-dict
@@ -670,6 +707,16 @@ def CIR_AllocaOp : CIR_Op<"alloca", [
     `cursor`. Consumers must join this allocation to a cleanup loop through the
     exact SSA address used by that loop; the allocation name is not evidence.
 
+    The optional `ast_local_declaration_identity` dictionary links fresh
+    fixed-size and VLA automatic storage to its exact source `VarDecl`.
+    `function` names the concrete CIR function; `declaration_ordinal` uses the
+    same FunctionDecl-body preorder as automatic cleanup identities, including
+    implicit declarations and excluding nested closure bodies. The consumer
+    resolves this pair against that function's exact Clang declaration, never
+    through allocation names or expanded source locations. Compiler-created
+    temporaries, parameter shadows and shared NRVO return storage do not carry
+    this single-declaration identity.
+
     The result type is a pointer to the input's type.
 
     Example:
@@ -693,6 +740,7 @@ def CIR_AllocaOp : CIR_Op<"alloca", [
     OptionalAttr<DictionaryAttr>:$ast_materialize_temporary_identity,
     OptionalAttr<DictArrayAttr>:$ast_temporary_object_identities,
     OptionalAttr<DictionaryAttr>:$ast_automatic_object_identity,
+    OptionalAttr<DictionaryAttr>:$ast_local_declaration_identity,
     OptionalAttr<DictionaryAttr>:$ast_object_array_allocation,
     OptionalAttr<DictionaryAttr>:$ast_object_array_cleanup,
     ConfinedAttr<I64Attr, [IntMinValue<1>]>:$alignment,
@@ -866,6 +914,14 @@ def CIR_StoreOp : CIR_Op<"store", [
     `alignment` can be used to specify an alignment that's different from the
     default, which is computed from `result`'s type ABI data layout.
 
+    The optional `ast_automatic_object_completion` dictionary records successful
+    initialization of the exact active NRVO VarDecl into this store's `addr`.
+    It carries the complete automatic-object identity dictionary (including
+    function, declaration ordinal/USR, and constructor/destructor facts).
+    It identifies this initialization occurrence, not ownership of the physical
+    storage: distinct NRVO declarations may complete into the same return slot.
+    It is absent on stores that do not initialize that exact declaration.
+
     Example:
 
     ```
@@ -890,7 +946,8 @@ def CIR_StoreOp : CIR_Op<"store", [
                        UnitAttr:$is_nontemporal,
                        OptionalAttr<I64Attr>:$alignment,
                        OptionalAttr<CIR_SyncScopeKind>:$sync_scope,
-                       OptionalAttr<CIR_MemOrder>:$mem_order);
+                       OptionalAttr<CIR_MemOrder>:$mem_order,
+                       OptionalAttr<DictionaryAttr>:$ast_automatic_object_completion);
 
   let assemblyFormat = [{
     (`volatile` $is_volatile^)?
@@ -908,7 +965,8 @@ def CIR_StoreOp : CIR_Op<"store", [
             /*is_nontemporal=*/mlir::UnitAttr(),
             /*alignment=*/mlir::IntegerAttr(),
             /*sync_scope=*/cir::SyncScopeKindAttr(),
-            /*mem_order=*/cir::MemOrderAttr());
+            /*mem_order=*/cir::MemOrderAttr(),
+            /*ast_automatic_object_completion=*/mlir::DictionaryAttr());
     }]>
   ];
 

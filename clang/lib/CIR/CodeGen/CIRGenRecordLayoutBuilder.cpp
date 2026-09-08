@@ -661,6 +661,12 @@ bool functionManglingEmbedsUnnamedTypeCounter(const FunctionDecl *function) {
 // Deterministic anchor for the owning function. Constructors and destructors
 // need an explicit structor variant to have one mangling.
 //
+void collectTemplateArgumentRecordOwners(
+    QualType type, std::vector<const RecordDecl *> &owners);
+std::optional<std::string>
+recordDeclIdentityImpl(CIRGenModule &cgm, const RecordDecl *decl,
+                       llvm::DenseSet<const RecordDecl *> &inProgress);
+
 // A mangled name is only usable as an anchor while it is a pure function of
 // the source. Clang spells an unnamed type by its position in the mangler's
 // own request sequence ($_0, $_1, Ut0_, ...), so a specialization on an
@@ -668,8 +674,10 @@ bool functionManglingEmbedsUnnamedTypeCounter(const FunctionDecl *function) {
 // and two readers of the same source disagree. Those owners anchor on their
 // USR instead, which names the unnamed type through its first enumerator or
 // declaration and is therefore recomputable by any reader.
-std::string mangledFunctionAnchor(clang::MangleContext &mangleContext,
-                                  const FunctionDecl *function) {
+std::string mangledFunctionAnchor(
+    CIRGenModule &cgm, const FunctionDecl *function,
+    llvm::DenseSet<const RecordDecl *> &inProgress) {
+  clang::MangleContext &mangleContext = cgm.getIdentityMangleContext();
   if (!function)
     return {};
   // A declaration the ABI never mangles (C linkage, main, ...) must not
@@ -681,7 +689,47 @@ std::string mangledFunctionAnchor(clang::MangleContext &mangleContext,
     llvm::SmallString<256> usr;
     if (clang::index::generateUSRForDecl(function, usr) || usr.empty())
       return {};
-    return ("usr:" + usr).str();
+    std::string anchor = ("usr:" + usr).str();
+    // Raw USRs can erase distinct closure arguments of a specialization.
+    // Keep their exact structural owners without using mangler-local counters.
+    std::string argumentOwners;
+    bool complete = true;
+    bool hasOwner = false;
+    auto appendArgument = [&](const TemplateArgument &argument,
+                              auto &self) -> void {
+      if (argument.getKind() == TemplateArgument::Pack) {
+        argumentOwners += "[";
+        for (const auto &element : argument.pack_elements())
+          self(element, self);
+        argumentOwners += "]";
+        return;
+      }
+      argumentOwners += "(";
+      if (argument.getKind() == TemplateArgument::Type) {
+        std::vector<const RecordDecl *> owners;
+        collectTemplateArgumentRecordOwners(argument.getAsType(), owners);
+        for (const auto *owner : owners) {
+          auto identity = recordDeclIdentityImpl(cgm, owner, inProgress);
+          if (!identity || identity->empty()) {
+            complete = false;
+            continue;
+          }
+          hasOwner = true;
+          argumentOwners += std::to_string(identity->size()) + ":" + *identity;
+        }
+      }
+      argumentOwners += ")";
+    };
+    if (const auto *arguments = function->getTemplateSpecializationArgs())
+      for (const auto &argument : arguments->asArray())
+        appendArgument(argument, appendArgument);
+    if (!complete)
+      return {};
+    if (hasOwner)
+      anchor += "#function-argowners:" +
+                sha256Hex(
+                    {"function-template-record-owners-v1", argumentOwners});
+    return anchor;
   }
   GlobalDecl target;
   if (const auto *ctor = dyn_cast<CXXConstructorDecl>(function))
@@ -958,8 +1006,7 @@ recordDeclIdentityImpl(CIRGenModule &cgm, const RecordDecl *decl,
         const std::optional<unsigned> ordinal =
             functionLocalUnnamedTagOrdinal(owningFunction, record);
         std::string anchor =
-            mangledFunctionAnchor(cgm.getIdentityMangleContext(),
-                                  owningFunction);
+            mangledFunctionAnchor(cgm, owningFunction, inProgress);
         if (!ordinal.has_value() || anchor.empty()) {
           if (getenv("AENEAS_FNLOCAL_TRACE")) {
             llvm::errs() << "AENEAS_FNLOCAL cleared record="
@@ -992,8 +1039,7 @@ recordDeclIdentityImpl(CIRGenModule &cgm, const RecordDecl *decl,
       }
       if (owningFunction) {
         const std::string anchor =
-            mangledFunctionAnchor(cgm.getIdentityMangleContext(),
-                                  owningFunction);
+            mangledFunctionAnchor(cgm, owningFunction, inProgress);
         if (anchor.empty()) {
           identity.clear();
         } else {

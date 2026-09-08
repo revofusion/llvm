@@ -2848,6 +2848,58 @@ Address CIRGenFunction::emitArrayToPointerDecay(const Expr *e,
   mlir::Value ptr = builder.maybeBuildArrayDecay(
       cgm.getLoc(e->getSourceRange()), addr.getPointer(),
       convertTypeForMem(eltType));
+  const auto *indirection = dyn_cast<UnaryOperator>(e->IgnoreParens());
+  if (indirection && indirection->getOpcode() == UO_Deref &&
+      getContext().getAsConstantArrayType(indirection->getType())) {
+    auto decay = ptr.getDefiningOp<cir::CastOp>();
+    auto function = mlir::dyn_cast_or_null<cir::FuncOp>(curFn);
+    auto ordinal = getArrayIndirectionExpressionOrdinal(indirection);
+    if (decay && decay.getKind() == cir::CastKind::array_to_ptrdecay &&
+        function && ordinal) {
+      mlir::NamedAttrList intent;
+      intent.set("function",
+                 mlir::FlatSymbolRefAttr::get(function.getSymNameAttr()));
+      intent.set("expression_ordinal", builder.getI64IntegerAttr(*ordinal));
+      decay.setAstArrayIndirectionIntentAttr(
+          intent.getDictionary(&getMLIRContext()));
+
+      // Pair the AST intent with the exact pre-decay SSA endpoint. Multiple
+      // expressions may share it; never overwrite their distinct identities.
+      constexpr llvm::StringLiteral operandsAttr =
+          "ast_array_indirection_operands";
+      auto appendEndpoint = [&](mlir::ArrayAttr existing,
+                                llvm::StringRef indexName, unsigned index) {
+        mlir::NamedAttrList endpoint(intent);
+        endpoint.set(indexName, builder.getI64IntegerAttr(index));
+        auto identity = endpoint.getDictionary(&getMLIRContext());
+        if (existing && llvm::is_contained(existing.getValue(), identity))
+          return existing;
+        llvm::SmallVector<mlir::Attribute> endpoints;
+        if (existing)
+          endpoints.append(existing.begin(), existing.end());
+        endpoints.push_back(identity);
+        return builder.getArrayAttr(endpoints);
+      };
+      mlir::Value source = addr.getPointer();
+      if (auto result = mlir::dyn_cast<mlir::OpResult>(source)) {
+        mlir::Operation *owner = result.getOwner();
+        owner->setAttr(
+            operandsAttr,
+            appendEndpoint(owner->getAttrOfType<mlir::ArrayAttr>(operandsAttr),
+                           "result_index", result.getResultNumber()));
+      } else if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(source)) {
+        if (!function.getBody().empty() &&
+            argument.getOwner() == &function.getBody().front()) {
+          unsigned index = argument.getArgNumber();
+          function.setArgAttr(
+              index, operandsAttr,
+              appendEndpoint(function.getArgAttrOfType<mlir::ArrayAttr>(
+                                 index, operandsAttr),
+                             "argument_index", index));
+        }
+      }
+    }
+  }
   return Address(ptr, addr.getAlignment());
 }
 

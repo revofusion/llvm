@@ -943,9 +943,13 @@ OpFoldResult cir::CastOp::fold(FoldAdaptor adaptor) {
   if (getSrc().getType() == getType()) {
     switch (getKind()) {
     case cir::CastKind::integral: {
+      auto *sourceOp = getSrc().getDefiningOp();
+      if (!sourceOp)
+        return {};
       llvm::SmallVector<mlir::OpFoldResult, 1> foldResults;
-      auto foldOrder = getSrc().getDefiningOp()->fold(foldResults);
-      if (foldOrder.succeeded() && mlir::isa<mlir::Attribute>(foldResults[0]))
+      auto foldOrder = sourceOp->fold(foldResults);
+      if (foldOrder.succeeded() && foldResults.size() == 1 &&
+          mlir::isa<mlir::Attribute>(foldResults[0]))
         return mlir::cast<mlir::Attribute>(foldResults[0]);
       return {};
     }

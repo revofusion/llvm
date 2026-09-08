@@ -145,7 +145,8 @@ DeletionKind cir::CopyOp::removeBlockingUses(
                          /*isNontemporal=*/false,
                          /*alignment=*/mlir::IntegerAttr{},
                          /*sync_scope=*/cir::SyncScopeKindAttr(),
-                         /*mem-order=*/cir::MemOrderAttr());
+                         /*mem-order=*/cir::MemOrderAttr(),
+                         /*ast_automatic_object_completion=*/mlir::DictionaryAttr());
   return DeletionKind::Delete;
 }
 

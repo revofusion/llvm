@@ -1004,6 +1004,13 @@ public:
       if (opts.emitImplicitIntegerSignChangeChecks)
         cgf.getCIRGenModule().errorNYI(loc,
                                        "implicit integer sign change checks");
+      // Distinct source integer types can share a CIR carrier. Keep the
+      // conversion so its source type metadata survives scalar lowering.
+      if (mlir::isa<cir::IntType>(mlirSrcType) &&
+          srcType->isIntegralOrEnumerationType() &&
+          dstType->isIntegralOrEnumerationType())
+        return cir::CastOp::create(builder, cgf.getLoc(loc), mlirDstType,
+                                   cir::CastKind::integral, src);
       return src;
     }
 

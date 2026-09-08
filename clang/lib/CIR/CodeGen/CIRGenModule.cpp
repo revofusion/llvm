@@ -51,6 +51,7 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SHA256.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/TimeProfiler.h"
@@ -134,6 +135,182 @@ sourceLocationIdentity(const ASTContext &astContext, SourceLocation location) {
          << presumed.getColumn();
   stream.flush();
   return identity;
+}
+
+static std::optional<std::string>
+templatePatternIdentity(CIRGenModule &cgm, const FunctionDecl *pattern) {
+  if (!pattern)
+    return std::nullopt;
+  pattern = pattern->getCanonicalDecl();
+  const auto *templ = pattern->getDescribedFunctionTemplate();
+  const auto &sm = pattern->getASTContext().getSourceManager();
+  auto hash = [](llvm::StringRef value) {
+    auto digest = llvm::SHA256::hash(llvm::ArrayRef<uint8_t>(
+        reinterpret_cast<const uint8_t *>(value.data()), value.size()));
+    return llvm::toHex(llvm::ArrayRef<uint8_t>(digest), true);
+  };
+  std::string payload;
+  auto append = [&](llvm::StringRef value) {
+    payload += std::to_string(value.size()) + ":" + value.str();
+  };
+  llvm::DenseMap<unsigned, std::string> contentIdentities;
+  llvm::DenseMap<unsigned, std::string> sourceIdentities;
+  auto sourceIdentity = [&](SourceLocation location, bool macroSpelling,
+                            auto &self) -> std::optional<std::string> {
+    if (location.isInvalid())
+      return std::nullopt;
+    const bool scratch =
+        location.isFileID() && sm.isWrittenInScratchSpace(location);
+    if (scratch && !macroSpelling)
+      return std::nullopt;
+    const unsigned key = location.getRawEncoding();
+    if (auto cached = sourceIdentities.find(key);
+        cached != sourceIdentities.end())
+      return cached->second;
+    std::string node;
+    auto frame = [&](llvm::StringRef value) {
+      node += std::to_string(value.size()) + ":" + value.str();
+    };
+    if (location.isMacroID()) {
+      frame(sm.isMacroArgExpansion(location) ? "macro-argument" : "macro-body");
+      frame(std::to_string(sm.getDecomposedLoc(location).second));
+      const CharSourceRange expansion = sm.getImmediateExpansionRange(location);
+      frame(expansion.isTokenRange() ? "token-range" : "character-range");
+      const auto spelling =
+          self(sm.getImmediateSpellingLoc(location), true, self);
+      const auto begin = self(expansion.getBegin(), false, self);
+      const auto end = self(expansion.getEnd(), false, self);
+      if (!spelling || !begin || !end)
+        return std::nullopt;
+      frame(*spelling);
+      frame(*begin);
+      frame(*end);
+    } else if (scratch) {
+      // Scratch allocation order is not source identity. Only the exact token
+      // produced by its authenticated parent macro belongs in this leaf.
+      Token token;
+      if (Lexer::getRawToken(location, token, sm,
+                             pattern->getASTContext().getLangOpts()))
+        return std::nullopt;
+      bool invalid = false;
+      const std::string spelling = Lexer::getSpelling(
+          token, sm, pattern->getASTContext().getLangOpts(), &invalid);
+      if (invalid || spelling.empty())
+        return std::nullopt;
+      frame("macro-produced-token");
+      frame(spelling);
+    } else {
+      const auto identity =
+          sourceLocationIdentity(pattern->getASTContext(), location);
+      const FileID file = sm.getFileID(location);
+      if (!identity || !sm.getFileEntryRefForID(file))
+        return std::nullopt;
+      frame("physical-source");
+      frame(*identity);
+      const unsigned fileKey = file.getHashValue();
+      auto contentIdentity = contentIdentities.find(fileKey);
+      if (contentIdentity == contentIdentities.end()) {
+        bool invalid = false;
+        const llvm::StringRef content = sm.getBufferData(file, &invalid);
+        if (invalid || content.empty())
+          return std::nullopt;
+        contentIdentity = contentIdentities.try_emplace(fileKey, hash(content)).first;
+      }
+      frame(contentIdentity->second);
+    }
+    std::string identity = hash(node);
+    sourceIdentities.try_emplace(key, identity);
+    return identity;
+  };
+  for (SourceLocation location : {pattern->getBeginLoc(), pattern->getLocation(),
+                                  pattern->getEndLoc()}) {
+    const auto identity = sourceIdentity(location, false, sourceIdentity);
+    if (!identity)
+      return std::nullopt;
+    append(*identity);
+  }
+  auto parameters = [&](const TemplateParameterList *list, auto &self) -> bool {
+    append(std::to_string(list->size()));
+    for (const NamedDecl *parameter : *list) {
+      if (const auto *type = dyn_cast<TemplateTypeParmDecl>(parameter)) {
+        append("type");
+        append(std::to_string(type->getDepth()));
+        append(std::to_string(type->getIndex()));
+        append(type->isParameterPack() ? "pack" : "single");
+      } else if (const auto *value = dyn_cast<NonTypeTemplateParmDecl>(parameter)) {
+        append("value");
+        append(std::to_string(value->getDepth()));
+        append(std::to_string(value->getIndex()));
+        append(value->isParameterPack() ? "pack" : "single");
+        ODRHash typeHash;
+        typeHash.AddQualType(value->getType().getCanonicalType());
+        append(std::to_string(typeHash.CalculateHash()));
+      } else if (const auto *nested = dyn_cast<TemplateTemplateParmDecl>(parameter)) {
+        append("template");
+        append(std::to_string(nested->getDepth()));
+        append(std::to_string(nested->getIndex()));
+        append(nested->isParameterPack() ? "pack" : "single");
+        if (!self(nested->getTemplateParameters(), self))
+          return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+  const auto *owner = dyn_cast<NamedDecl>(
+      Decl::castFromDeclContext(pattern->getDeclContext()));
+  if (!owner)
+    append("translation-unit");
+  else if (const auto *record = dyn_cast<RecordDecl>(owner)) {
+    if (record->isDependentContext()) {
+      // A source-authored dependent owner is not an instantiated layout.
+      // Its symbolic argument ODR hash can differ across Clang versions.
+      record = cast<RecordDecl>(record->getCanonicalDecl());
+      llvm::SmallString<256> usr;
+      if (index::generateUSRForDecl(record, usr) || usr.empty())
+        return std::nullopt;
+      append("dependent-source-owner");
+      append(usr);
+      for (SourceLocation location :
+           {record->getBeginLoc(), record->getLocation(), record->getEndLoc()}) {
+        const auto identity = sourceIdentity(location, false, sourceIdentity);
+        if (!identity)
+          return std::nullopt;
+        append(*identity);
+      }
+      const TemplateParameterList *ownerParameters = nullptr;
+      if (const auto *partial =
+              dyn_cast<ClassTemplatePartialSpecializationDecl>(record))
+        ownerParameters = partial->getTemplateParameters();
+      else if (const auto *cxx = dyn_cast<CXXRecordDecl>(record))
+        if (const auto *classTemplate = cxx->getDescribedClassTemplate())
+          ownerParameters = classTemplate->getTemplateParameters();
+      if (ownerParameters) {
+        if (!parameters(ownerParameters, parameters))
+          return std::nullopt;
+      } else {
+        append("0");
+      }
+    } else {
+    auto identity = recordDeclIdentity(cgm, record);
+    if (!identity)
+      return std::nullopt;
+    append(*identity);
+    }
+  } else {
+    llvm::SmallString<256> identity;
+    if (index::generateUSRForDecl(owner->getCanonicalDecl(), identity) || identity.empty())
+      return std::nullopt;
+    append(identity);
+  }
+  if (templ) {
+    if (!parameters(templ->getTemplateParameters(), parameters))
+      return std::nullopt;
+  } else {
+    append("0");
+  }
+  return "template-pattern:v2:" + hash(payload);
 }
 
 static std::optional<std::string>
@@ -2189,14 +2366,21 @@ void CIRGenModule::applyReplacements() {
     if (auto dictionary = mlir::dyn_cast<mlir::DictionaryAttr>(attribute)) {
       mlir::NamedAttrList normalized;
       bool changed = false;
+      auto cleanupKind =
+          dictionary.getAs<mlir::StringAttr>("cleanup_kind");
+      const bool automaticCleanup =
+          cleanupKind && cleanupKind.getValue() == "cxx_destructor" &&
+          !dictionary.get("instance_token");
       for (mlir::NamedAttribute named : dictionary) {
         mlir::Attribute value = named.getValue();
         llvm::StringRef name = named.getName().strref();
-        // Cleanup constructor/destructor symbols and call callee_symbol name
-        // the exact ABI body actually used, so they follow replacement.
-        // ast_constructor_call.canonical_symbol is instead the stable
-        // complete-object C1 declaration identity and must not be rewritten.
-        if (name == "constructor_symbol" || name == "destructor_symbol" ||
+        // Automatic cleanup metadata owns the complete-object D1 identity,
+        // including NRVO completion and conditional-guard occurrences. Only
+        // its actual call follows a D1-to-D2 body replacement. Temporary
+        // cleanup endpoints and constructor/callee symbols name emitted ABI
+        // bodies; ast_constructor_call.canonical_symbol remains stable C1.
+        if (name == "constructor_symbol" || name == "raw_destructor_symbol" ||
+            (name == "destructor_symbol" && !automaticCleanup) ||
             name == "callee_symbol") {
           if (auto symbol = mlir::dyn_cast<mlir::StringAttr>(value)) {
             auto replacement = terminalBySource.find(symbol);
@@ -2259,6 +2443,7 @@ void CIRGenModule::applyReplacements() {
     llvm::DenseSet<mlir::Operation *> relevantUsers;
     theModule.walk([&](mlir::Operation *op) {
       if (op->hasAttr("ast_automatic_object_identity") ||
+          op->hasAttr("ast_automatic_object_completion") ||
           op->hasAttr("ast_temporary_object_identities") ||
           op->hasAttr("ast_conditional_cleanup_identities") ||
           op->hasAttr("ast_constructor_call"))
@@ -2319,6 +2504,7 @@ void CIRGenModule::applyReplacements() {
         mlir::NamedAttrList normalized(newAttrs);
         for (llvm::StringRef name :
              {"ast_automatic_object_identity",
+              "ast_automatic_object_completion",
               "ast_temporary_object_identities",
               "ast_conditional_cleanup_identities", "ast_constructor_call"}) {
           if (mlir::Attribute identity = newAttrs.get(name))
@@ -2986,13 +3172,25 @@ void CIRGenModule::refreshExactRecordOperationIdentities() {
         const FunctionDecl *pattern =
             instantiation ? instantiation->getTemplateInstantiationPattern()
                           : nullptr;
+        if (!pattern && instantiation) {
+          if (const FunctionTemplateDecl *primary =
+                  instantiation->getPrimaryTemplate())
+            pattern = primary->getTemplatedDecl();
+        }
         llvm::SmallString<256> patternUSR;
-        if (pattern && pattern != instantiation &&
-            !clang::index::generateUSRForDecl(pattern->getCanonicalDecl(),
-                                              patternUSR)) {
+        if (pattern && pattern != instantiation) {
           mlir::NamedAttrList refreshedIdentity(identity);
-          refreshedIdentity.set("template_pattern_usr",
-                                builder.getStringAttr(patternUSR));
+          if (!clang::index::generateUSRForDecl(pattern->getCanonicalDecl(),
+                                               patternUSR))
+            refreshedIdentity.set("template_pattern_usr",
+                                  builder.getStringAttr(patternUSR));
+          if (auto patternIdentity = templatePatternIdentity(*this, pattern))
+            refreshedIdentity.set("template_pattern_identity",
+                                  builder.getStringAttr(*patternIdentity));
+          else
+            errorNYI(pattern->getLocation(),
+                     "template pattern lacks exact source-owned identity",
+                     pattern->getQualifiedNameAsString());
           if (auto poi = sourceLocationIdentity(
                   getASTContext(), instantiation->getPointOfInstantiation()))
             refreshedIdentity.set("poi", builder.getStringAttr(*poi));
@@ -3435,6 +3633,44 @@ static StringRef getCastEndpointRecordPresence(QualType type) {
   if (type->isDependentType() || type->isInstantiationDependentType())
     return "dependent";
   return getCastEndpointRecord(type) ? "record" : "no_record";
+}
+
+void CIRGenModule::setScalarPlacementNewMetadata(cir::CastOp op,
+                                                const CXXNewExpr *e) {
+  assert(e && !e->isArray() && e->getAllocatedType()->isScalarType() &&
+         e->getOperatorNew()->isReservedGlobalPlacementOperator());
+  llvm::SmallString<256> allocatorUSR;
+  if (clang::index::generateUSRForDecl(
+          e->getOperatorNew()->getCanonicalDecl(), allocatorUSR)) {
+    errorNYI(op.getLoc(), "scalar placement new has no allocator Decl identity");
+    return;
+  }
+  mlir::NamedAttrList identity;
+  QualType terminalType = e->getAllocatedType();
+  while (terminalType->isPointerType())
+    terminalType = terminalType->getPointeeType();
+  identity.set("allocated_terminal_is_enum",
+               builder.getBoolAttr(terminalType->isEnumeralType()));
+  if (const auto *enumType = terminalType->getAs<EnumType>()) {
+    llvm::SmallString<256> enumUSR;
+    if (clang::index::generateUSRForDecl(
+            enumType->getDecl()->getCanonicalDecl(), enumUSR)) {
+      errorNYI(op.getLoc(), "scalar placement enum has no Decl identity");
+      return;
+    }
+    identity.set("allocated_enum_usr", builder.getStringAttr(enumUSR));
+  }
+  identity.set("allocator_usr", builder.getStringAttr(allocatorUSR));
+  identity.set("allocation_kind",
+               builder.getStringAttr("reserved_global_scalar_placement"));
+  identity.set("allocated_type",
+               buildCastEndpointSourceType(e->getAllocatedType()));
+  identity.set("result_type", buildCastEndpointSourceType(e->getType()));
+  identity.set("source_schema", mlir::TypeAttr::get(op.getSrc().getType()));
+  identity.set("result_schema",
+               mlir::TypeAttr::get(getTypes().convertType(e->getType())));
+  op->setAttr("ast_scalar_placement_new",
+              identity.getDictionary(&getMLIRContext()));
 }
 
 void CIRGenModule::setCastExprMetadata(mlir::Operation *op, const CastExpr *e) {
@@ -6745,6 +6981,14 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
       identityFunctionDecl
           ? identityFunctionDecl->getTemplateInstantiationPattern()
           : nullptr;
+  // Explicit function specializations own a primary-template relation but
+  // are not instantiations of its body. Preserve that exact AST owner too,
+  // matching the replay side's typed template-pattern identity contract.
+  if (!templateInstantiationPattern && identityFunctionDecl) {
+    if (const FunctionTemplateDecl *primary =
+            identityFunctionDecl->getPrimaryTemplate())
+      templateInstantiationPattern = primary->getTemplatedDecl();
+  }
   if (!templateInstantiationPattern) {
     if (const auto *method =
             dyn_cast_or_null<CXXMethodDecl>(identityFunctionDecl)) {
@@ -6779,10 +7023,18 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
       identity.set("usr", builder.getStringAttr(astDeclUSR));
 
     llvm::SmallString<256> patternUSR;
-    if (templateInstantiationPattern &&
-        !clang::index::generateUSRForDecl(
-            templateInstantiationPattern->getCanonicalDecl(), patternUSR)) {
-      identity.set("template_pattern_usr", builder.getStringAttr(patternUSR));
+    if (templateInstantiationPattern) {
+      if (!clang::index::generateUSRForDecl(
+              templateInstantiationPattern->getCanonicalDecl(), patternUSR))
+        identity.set("template_pattern_usr", builder.getStringAttr(patternUSR));
+      if (auto patternIdentity =
+              templatePatternIdentity(*this, templateInstantiationPattern))
+        identity.set("template_pattern_identity",
+                     builder.getStringAttr(*patternIdentity));
+      else
+        errorNYI(templateInstantiationPattern->getLocation(),
+                 "template pattern lacks exact source-owned identity",
+                 templateInstantiationPattern->getQualifiedNameAsString());
       if (auto poi = specializationPointOfInstantiationIdentity(
               getASTContext(), identityFunctionDecl))
         identity.set("poi", builder.getStringAttr(*poi));

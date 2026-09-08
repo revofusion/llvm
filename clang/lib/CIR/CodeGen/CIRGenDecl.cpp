@@ -162,6 +162,7 @@ CIRGenFunction::emitAutoVarAlloca(const VarDecl &d,
                                  /*arraySize=*/nullptr, /*alloca=*/nullptr, ip);
       declare(address.getPointer(), &d, ty, getLoc(d.getSourceRange()),
               alignment);
+      setLocalDeclarationIdentity(address.getUnderlyingAllocaOp(), &d);
     }
   } else {
     // Non-constant size type
@@ -191,6 +192,7 @@ CIRGenFunction::emitAutoVarAlloca(const VarDecl &d,
     address =
         createTempAlloca(memTy, alignment, loc, d.getName(), vlaSize.numElts,
                          /*alloca=*/nullptr, builder.saveInsertionPoint());
+    setLocalDeclarationIdentity(address.getUnderlyingAllocaOp(), &d);
 
     // If we have debug info enabled, properly describe the VLA dimensions for
     // this type by registering the vla size expression for each of the

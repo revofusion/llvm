@@ -1070,7 +1070,8 @@ static mlir::Value packArgsIntoNVPTXFormatBuffer(CIRGenFunction &cgf,
                          /*is_nontemporal=*/false,
                          builder.getAlignmentAttr(abiAlign),
                          /*sync_scope=*/cir::SyncScopeKindAttr{},
-                         /*mem_order=*/cir::MemOrderAttr{});
+                         /*mem_order=*/cir::MemOrderAttr{},
+                         /*ast_automatic_object_completion=*/mlir::DictionaryAttr());
   }
 
   return builder.createBitcast(alloca, builder.getVoidPtrTy());

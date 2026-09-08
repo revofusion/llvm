@@ -400,7 +400,8 @@ public:
         val.getType())
       dst = createPtrBitcast(dst, val.getType());
     return cir::StoreOp::create(*this, loc, val, dst, isVolatile,
-                                isNontemporal, align, scope, order);
+                                isNontemporal, align, scope, order,
+                                /*ast_automatic_object_completion=*/mlir::DictionaryAttr());
   }
 
   /// Emit a load from an boolean flag variable.

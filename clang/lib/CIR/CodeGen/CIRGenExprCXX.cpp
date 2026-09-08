@@ -1872,6 +1872,11 @@ mlir::Value CIRGenFunction::emitCXXNewExpr(const CXXNewExpr *e) {
 
     result = builder.createElementBitCast(getLoc(e->getSourceRange()),
                                           allocation, elementTy);
+    if (allocator->isReservedGlobalPlacementOperator() && !e->isArray() &&
+        allocType->isScalarType() &&
+        result.getPointer() != allocation.getPointer())
+      cgm.setScalarPlacementNewMetadata(
+          mlir::cast<cir::CastOp>(result.getPointer().getDefiningOp()), e);
 
     // Store the result before initialization. The normal continuation reloads
     // it only after the cleanup and allocation-null-check regions have closed.
