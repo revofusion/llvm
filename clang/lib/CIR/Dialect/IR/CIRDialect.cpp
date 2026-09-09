@@ -22,6 +22,7 @@
 #include "mlir/IR/Value.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/FunctionImplementation.h"
+#include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Support/LLVM.h"
 
 #include "clang/CIR/Dialect/IR/CIROpsDialect.cpp.inc"
@@ -3271,18 +3272,71 @@ LogicalResult cir::GetRuntimeMemberOp::verify() {
 //===----------------------------------------------------------------------===//
 
 LogicalResult cir::GetMethodOp::verify() {
-  cir::MethodType methodTy = getMethod().getType();
-
-  // Assume objectTy is !cir.ptr<!T>
+  auto methodTy = mlir::dyn_cast<cir::MethodType>(getMethod().getType());
+  auto original = (*this)->getAttrOfType<mlir::TypeAttr>("original_method_type");
+  auto abi = (*this)->getAttrOfType<mlir::DictionaryAttr>("abi");
   cir::PointerType objectPtrTy = getObject().getType();
   mlir::Type objectTy = objectPtrTy.getPointee();
-
-  if (methodTy.getClassTy() != objectTy)
-    return emitError() << "method class type and object type do not match";
-
-  // Assume methodFuncTy is !cir.func<!Ret (!Args)>
   auto calleeTy = mlir::cast<cir::FuncType>(getCallee().getType().getPointee());
-  cir::FuncType methodFuncTy = methodTy.getMemberFuncTy();
+  cir::FuncType methodFuncTy;
+  if (methodTy) {
+    if ((*this)->hasAttr("original_method_type") || (*this)->hasAttr("abi"))
+      return emitError() << "semantic method operand cannot carry physical ABI metadata";
+    if (methodTy.getClassTy() != objectTy)
+      return emitError() << "method class type and object type do not match";
+    methodFuncTy = methodTy.getMemberFuncTy();
+  } else {
+    auto storage = mlir::dyn_cast<cir::RecordType>(getMethod().getType());
+    if (!original || !mlir::isa<cir::MethodType>(original.getValue()) || !abi ||
+        !storage || !storage.isComplete() || storage.isUnion() ||
+        storage.getNumElements() != 2)
+      return emitError() << "physical method value requires original method type and exact ABI descriptor";
+    auto typeAttr = [&](llvm::StringRef name) -> mlir::Type {
+      auto attr = abi.getAs<mlir::TypeAttr>(name);
+      return attr ? attr.getValue() : mlir::Type{};
+    };
+    auto integer = [&](llvm::StringRef name, uint64_t expected) {
+      auto attr = abi.getAs<mlir::IntegerAttr>(name);
+      return attr && attr.getType().isInteger(64) && attr.getInt() >= 0 &&
+             static_cast<uint64_t>(attr.getInt()) == expected;
+    };
+    auto kind = abi.getAs<mlir::StringAttr>("kind");
+    if (!kind || (kind.getValue() != "itanium" && kind.getValue() != "arm") ||
+        !integer("version", 1) || typeAttr("storage_type") != storage ||
+        typeAttr("class_type") != objectTy)
+      return emitError() << "physical method ABI identity or receiver type mismatch";
+    methodFuncTy = mlir::dyn_cast_or_null<cir::FuncType>(typeAttr("function_type"));
+    if (!methodFuncTy)
+      return emitError() << "physical method ABI lacks exact function signature";
+    auto functionWord = mlir::dyn_cast<cir::IntType>(storage.getMembers()[0]);
+    auto adjustment = mlir::dyn_cast<cir::IntType>(storage.getMembers()[1]);
+    if (!functionWord || !functionWord.isUnsigned() ||
+        !adjustment || !adjustment.isSigned())
+      return emitError() << "physical method ABI slot representation mismatch";
+    mlir::DataLayout layout((*this)->getParentOfType<mlir::ModuleOp>());
+    if (!integer("function_slot", 0) || !integer("adjustment_slot", 1) ||
+        !integer("function_offset_bytes", storage.getElementOffset(layout, 0)) ||
+        !integer("adjustment_offset_bytes", storage.getElementOffset(layout, 1)) ||
+        !integer("function_size_bytes",
+                 layout.getTypeSize(functionWord).getFixedValue()) ||
+        !integer("adjustment_size_bytes",
+                 layout.getTypeSize(adjustment).getFixedValue()))
+      return emitError() << "physical method ABI layout mismatch";
+    const bool arm = kind.getValue() == "arm";
+    auto virtualBit = abi.getAs<mlir::StringAttr>("virtual_bit");
+    if (layout.getTypeSize(functionWord) != layout.getTypeSize(getCallee().getType()) ||
+        layout.getTypeSize(adjustment) != layout.getTypeSize(objectPtrTy))
+      return emitError() << "physical method ABI word widths disagree with target pointers";
+    if (!virtualBit ||
+        virtualBit.getValue() != (arm ? "adjustment" : "function") ||
+        !integer("adjustment_shift", arm ? 1 : 0) ||
+        !integer("virtual_offset_bias", arm ? 0 : 1) ||
+        (!integer("virtual_offset_bits", 0) &&
+         !(arm && integer("virtual_offset_bits", 32))))
+      return emitError() << "physical method ABI dispatch descriptor mismatch";
+  }
+  if (getAdjustedThis().getType().getAddrSpace() != objectPtrTy.getAddrSpace())
+    return emitError() << "adjusted receiver address space mismatch";
 
   // We verify at here that calleeTy is !cir.func<!Ret (!cir.ptr<!void>, !Args)>
   // Note that the first parameter type of the callee is !cir.ptr<!void> instead

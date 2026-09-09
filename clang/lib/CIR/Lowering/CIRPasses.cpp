@@ -20,7 +20,8 @@ namespace cir {
 mlir::LogicalResult
 runCIRToCIRPasses(mlir::ModuleOp theModule, mlir::MLIRContext &mlirContext,
                   clang::ASTContext &astContext, bool enableVerifier,
-                  bool enableIdiomRecognizer, bool enableCIRSimplify) {
+                  bool enableIdiomRecognizer, bool enableCIRSimplify,
+                  bool preserveAeneasMethodValues) {
 
   llvm::TimeTraceScope scope("CIR To CIR Passes");
 
@@ -34,7 +35,7 @@ runCIRToCIRPasses(mlir::ModuleOp theModule, mlir::MLIRContext &mlirContext,
     pm.addPass(mlir::createIdiomRecognizerPass(&astContext));
 
   pm.addPass(mlir::createTargetLoweringPass());
-  pm.addPass(mlir::createCXXABILoweringPass());
+  pm.addPass(mlir::createCXXABILoweringPass(preserveAeneasMethodValues));
   pm.addPass(mlir::createLoweringPreparePass(&astContext));
 
   pm.enableVerifier(enableVerifier);

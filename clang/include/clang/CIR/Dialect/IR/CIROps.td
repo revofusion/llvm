@@ -5603,7 +5603,9 @@ def CIR_GetMethodOp : CIR_Op<"get_method"> {
       parameters after the implicit `this` pointer.
   }];
 
-  let arguments = (ins CIR_MethodType:$method, CIR_PtrToRecordType:$object);
+  // ABI-physical values require original_method_type and a verified ABI
+  // descriptor. An anonymous record alone never establishes method semantics.
+  let arguments = (ins CIR_AnyType:$method, CIR_PtrToRecordType:$object);
   let results = (outs CIR_PtrToFunc:$callee, CIR_VoidPtrType:$adjusted_this);
 
   let assemblyFormat = [{

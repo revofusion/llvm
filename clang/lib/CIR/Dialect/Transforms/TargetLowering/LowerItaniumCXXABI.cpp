@@ -69,6 +69,10 @@ public:
                       mlir::Value loweredObjectPtr,
                       mlir::ConversionPatternRewriter &rewriter) const override;
 
+  mlir::DictionaryAttr
+  getMethodValueABI(cir::MethodType type, const mlir::DataLayout &layout,
+                    const mlir::TypeConverter &typeConverter) const override;
+
   mlir::Value lowerBaseDataMember(cir::BaseDataMemberOp op,
                                   mlir::Value loweredSrc,
                                   mlir::OpBuilder &builder) const override;
@@ -200,6 +204,39 @@ mlir::Type LowerItaniumCXXABI::lowerMethodType(
   return cir::StructType::get(
       type.getContext(), {functionPointerCIRTy, ptrdiffCIRTy},
       /*packed=*/false, /*padded=*/false, /*is_class=*/false);
+}
+
+mlir::DictionaryAttr LowerItaniumCXXABI::getMethodValueABI(
+    cir::MethodType type, const mlir::DataLayout &layout,
+    const mlir::TypeConverter &typeConverter) const {
+  mlir::Builder builder(type.getContext());
+  auto storage = mlir::cast<cir::RecordType>(typeConverter.convertType(type));
+  mlir::NamedAttrList descriptor;
+  auto integer = [&](llvm::StringRef name, uint64_t value) {
+    descriptor.set(name, builder.getI64IntegerAttr(value));
+  };
+  integer("version", 1);
+  descriptor.set("kind", builder.getStringAttr(useARMMethodPtrABI ? "arm"
+                                                               : "itanium"));
+  descriptor.set("storage_type", mlir::TypeAttr::get(storage));
+  descriptor.set("class_type", mlir::TypeAttr::get(
+                                   typeConverter.convertType(type.getClassTy())));
+  descriptor.set("function_type", mlir::TypeAttr::get(
+      typeConverter.convertType(type.getMemberFuncTy())));
+  integer("function_slot", 0);
+  integer("adjustment_slot", 1);
+  integer("function_offset_bytes", storage.getElementOffset(layout, 0));
+  integer("adjustment_offset_bytes", storage.getElementOffset(layout, 1));
+  integer("function_size_bytes",
+          layout.getTypeSize(storage.getMembers()[0]).getFixedValue());
+  integer("adjustment_size_bytes",
+          layout.getTypeSize(storage.getMembers()[1]).getFixedValue());
+  descriptor.set("virtual_bit", builder.getStringAttr(
+                                    useARMMethodPtrABI ? "adjustment" : "function"));
+  integer("adjustment_shift", useARMMethodPtrABI ? 1 : 0);
+  integer("virtual_offset_bias", useARMMethodPtrABI ? 0 : 1);
+  integer("virtual_offset_bits", use32BitVTableOffsetABI ? 32 : 0);
+  return descriptor.getDictionary(type.getContext());
 }
 
 mlir::TypedAttr LowerItaniumCXXABI::lowerDataMemberConstant(

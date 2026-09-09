@@ -78,6 +78,11 @@ public:
                  mlir::Value loweredMethod, mlir::Value loweredObjectPtr,
                  mlir::ConversionPatternRewriter &rewriter) const = 0;
 
+  /// Describe the exact physical representation used to resolve a method value.
+  virtual mlir::DictionaryAttr
+  getMethodValueABI(cir::MethodType type, const mlir::DataLayout &layout,
+                    const mlir::TypeConverter &typeConverter) const = 0;
+
   /// Lower the given cir.base_data_member op to a sequence of more "primitive"
   /// CIR operations that act on the ABI types.
   virtual mlir::Value lowerBaseDataMember(cir::BaseDataMemberOp op,

@@ -267,6 +267,9 @@ static void copyAndRewriteAttrs(
 struct CXXABILoweringPass
     : public impl::CXXABILoweringBase<CXXABILoweringPass> {
   CXXABILoweringPass() = default;
+  explicit CXXABILoweringPass(bool preserveMethodValues)
+      : preserveMethodValues(preserveMethodValues) {}
+  bool preserveMethodValues = false;
   void runOnOperation() override;
 };
 
@@ -792,6 +795,38 @@ mlir::LogicalResult CIRDynamicCastOpABILowering::matchAndRewrite(
 mlir::LogicalResult CIRGetMethodOpABILowering::matchAndRewrite(
     cir::GetMethodOp op, OpAdaptor adaptor,
     mlir::ConversionPatternRewriter &rewriter) const {
+  if (op->hasAttr("cir.preserve_method_value")) {
+    auto originalType = mlir::dyn_cast<cir::MethodType>(op.getMethod().getType());
+    if (!originalType)
+      return rewriter.notifyMatchFailure(op, "expected original method type");
+    llvm::SmallVector<mlir::Type> results;
+    if (mlir::failed(getTypeConverter()->convertTypes(op->getResultTypes(),
+                                                    results)))
+      return mlir::failure();
+    mlir::OperationState state(op.getLoc(), cir::GetMethodOp::getOperationName());
+    state.addOperands({adaptor.getMethod(), adaptor.getObject()});
+    state.addTypes(results);
+    for (mlir::NamedAttribute attr : op->getAttrs())
+      if (attr.getName() != "cir.preserve_method_value")
+        state.addAttribute(attr.getName(), rewriteAttribute(
+            *getTypeConverter(), op.getContext(), attr.getValue()));
+    state.addAttribute("original_method_type", mlir::TypeAttr::get(originalType));
+    mlir::DataLayout layout(op->getParentOfType<mlir::ModuleOp>());
+    state.addAttribute("abi", lowerModule->getCXXABI().getMethodValueABI(
+                                  originalType, layout, *getTypeConverter()));
+    mlir::Operation *retained = rewriter.create(state);
+    rewriter.replaceOp(op, retained->getResults());
+    return mlir::success();
+  }
+  if (auto original =
+          op->getAttrOfType<mlir::TypeAttr>("original_method_type")) {
+    auto methodType = mlir::dyn_cast<cir::MethodType>(original.getValue());
+    mlir::DataLayout layout(op->getParentOfType<mlir::ModuleOp>());
+    if (!methodType ||
+        op->getAttr("abi") != lowerModule->getCXXABI().getMethodValueABI(
+                                  methodType, layout, *getTypeConverter()))
+      return rewriter.notifyMatchFailure(op, "method ABI witness disagrees with target");
+  }
   mlir::Value callee;
   mlir::Value thisArg;
   lowerModule->getCXXABI().lowerGetMethod(
@@ -1012,8 +1047,17 @@ public:
 
 static void
 populateCXXABIConversionTarget(mlir::ConversionTarget &target,
-                               const mlir::TypeConverter &typeConverter) {
+                               const mlir::TypeConverter &typeConverter,
+                               bool preserveMethodValues) {
   target.addLegalOp<mlir::ModuleOp>();
+  // Retained method values deliberately keep their original semantic type as
+  // provenance. All executable operands/results and the ABI witness are physical.
+  target.addDynamicallyLegalOp<cir::GetMethodOp>(
+      [&typeConverter, preserveMethodValues](cir::GetMethodOp op) {
+        return preserveMethodValues && op->hasAttr("original_method_type") &&
+               op->hasAttr("abi") && typeConverter.isLegal(op) &&
+               isCXXABIAttributeLegal(typeConverter, op->getAttr("abi"));
+      });
 
   // The ABI lowering pass is interested in CIR operations with operands or
   // results of CXXABI-dependent types, or CIR operations with regions whose
@@ -1188,6 +1232,11 @@ void CXXABILoweringPass::runOnOperation() {
 
   mlir::DataLayout dataLayout(mod);
   CIRABITypeConverter typeConverter(*ctx, dataLayout, *lowerModule);
+  if (preserveMethodValues)
+    mod.walk([&](cir::GetMethodOp op) {
+      if (mlir::isa<cir::MethodType>(op.getMethod().getType()))
+        op->setAttr("cir.preserve_method_value", mlir::UnitAttr::get(ctx));
+    });
 
   mlir::RewritePatternSet patterns(ctx);
   patterns.add<CIRGenericCXXABILoweringPattern>(patterns.getContext(),
@@ -1199,7 +1248,7 @@ void CXXABILoweringPass::runOnOperation() {
       >(patterns.getContext(), typeConverter, dataLayout, *lowerModule);
 
   mlir::ConversionTarget target(*ctx);
-  populateCXXABIConversionTarget(target, typeConverter);
+  populateCXXABIConversionTarget(target, typeConverter, preserveMethodValues);
 
   llvm::SmallVector<mlir::Operation *> ops;
   ops.push_back(mod);
@@ -1306,6 +1355,7 @@ void CXXABILoweringPass::runOnOperation() {
   typeConverter.restoreRecordTypeNames();
 }
 
-std::unique_ptr<Pass> mlir::createCXXABILoweringPass() {
-  return std::make_unique<CXXABILoweringPass>();
+std::unique_ptr<Pass>
+mlir::createCXXABILoweringPass(bool preserveAeneasMethodValues) {
+  return std::make_unique<CXXABILoweringPass>(preserveAeneasMethodValues);
 }
