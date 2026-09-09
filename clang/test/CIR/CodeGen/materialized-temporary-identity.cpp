@@ -295,7 +295,9 @@ void loop_body_temporary_cleanup(bool b) {
 // CIR: %[[STANDALONE_TEMP0:.*]] = cir.alloca{{.*}}ast_temporary_object_identities = {{.*}}begin_raw = [[STANDALONE_BEGIN0:[0-9]+]] : i64{{.*}}cleanup_kind = "cxx_destructor"{{.*}}declaration_ordinal = [[STANDALONE_ORDINAL0:[0-9]+]] : i64{{.*}}destructor_symbol = "_ZN7CleanupD1Ev"{{.*}}destructor_usr = "{{[^"]+}}"{{.*}}end_raw = [[STANDALONE_END0:[0-9]+]] : i64{{.*}}function = @_Z26standalone_temporary_twicev{{.*}}instance_token = "{{cxx\.temporary\.instance\.[0-9]+}}"
 // CIR: %[[STANDALONE_TEMP1:.*]] = cir.alloca{{.*}}ast_temporary_object_identities = {{.*}}begin_raw = [[STANDALONE_BEGIN1:[0-9]+]] : i64{{.*}}cleanup_kind = "cxx_destructor"{{.*}}declaration_ordinal = [[STANDALONE_ORDINAL1:[0-9]+]] : i64{{.*}}destructor_symbol = "_ZN7CleanupD1Ev"{{.*}}end_raw = [[STANDALONE_END1:[0-9]+]] : i64{{.*}}function = @_Z26standalone_temporary_twicev{{.*}}instance_token = "{{cxx\.temporary\.instance\.[0-9]+}}"
 // CIR-LABEL: cir.func{{.*}} @_Z24array_temporary_identityv()
-// CIR: cir.alloca "ref.tmp0"{{.*}}ast_temporary_object_identities = {{.*}}constructor_symbol = "_ZN12ArrayCleanupC1Ev"{{.*}}constructor_usr = "{{[^"]+}}"{{.*}}destructor_symbol = "_ZN12ArrayCleanupD1Ev"{{.*}}destructor_usr = "{{[^"]+}}"{{.*}}requires_observed_constructor_call = true
+// An array has element constructors, not a constructor for the whole temporary.
+// CIR: cir.alloca "ref.tmp0"{{.*}}ast_temporary_object_identities = {{.*}}cleanup_kind = "cxx_destructor", declaration_ordinal =
+// CIR-SAME: destructor_symbol = "_ZN12ArrayCleanupD1Ev"{{.*}}destructor_usr = "{{[^"]+}}"{{.*}}requires_observed_constructor_call = false
 // CIR-LABEL: cir.func{{.*}} @_Z28aggregate_temporary_identityv()
 // CIR: cir.alloca{{.*}}ast_temporary_object_identities = [{{.*}}constructor_kind = "implicit_aggregate_initialization"{{.*}}constructor_record_usr = "c:@S@AggregateCleanup"{{.*}}destructor_symbol = "_ZN16AggregateCleanupD1Ev"{{.*}}destructor_usr = "{{[^"]+}}"{{.*}}requires_observed_constructor_call = false{{.*}}]
 // CIR-LABEL: cir.func{{.*}} @_Z36logging_style_materialized_temporaryv()

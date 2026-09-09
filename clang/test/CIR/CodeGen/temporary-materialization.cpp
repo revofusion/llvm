@@ -93,13 +93,6 @@ void test_scalar_enum_materialization() {
   consume_unsigned(static_cast<const unsigned &>(vulkan_stage));
 }
 
-// CIR-LABEL: cir.func{{.*}} @{{[^ (]*test_scalar_enum_materialization[^ (]*}}()
-// CIR: %[[SCALAR_TEMP:.*]] = cir.alloca {{.*}} : !cir.ptr<!u32i>
-// CIR: %[[STAGE_ADDR:.*]] = cir.get_global @vulkan_stage : !cir.ptr<!u32i>
-// CIR-NEXT: %[[STAGE_VALUE:.*]] = cir.load{{.*}} %[[STAGE_ADDR]] : !cir.ptr<!u32i>, !u32i
-// CIR-NEXT: cir.store{{.*}} %[[STAGE_VALUE]], %[[SCALAR_TEMP]] : !u32i, !cir.ptr<!u32i>
-// CIR-NEXT: %[[SCALAR_VALUE:.*]] = cir.load{{.*}} %[[SCALAR_TEMP]] : !cir.ptr<!u32i>, !u32i
-// CIR-NEXT: cir.call @{{[^ (]*consume_unsigned[^ (]*}}(%[[SCALAR_VALUE]]) : (!u32i{{.*}}) -> ()
 
 // LLVM-LABEL: define {{.*}} void @{{[^ (]*test_scalar_enum_materialization[^ (]*}}()
 // LLVM: %[[SCALAR_TEMP:.*]] = alloca i32

@@ -114,6 +114,7 @@ public:
     QualType type;
     Destroyer *destroyer;
     Address activeFlag = Address::invalid();
+    mlir::ArrayAttr conditionalIdentities = {};
   };
 
   llvm::SmallVector<PendingCleanupEntry> lifetimeExtendedCleanupStack;
@@ -1210,9 +1211,11 @@ public:
   /// against the possibility that we're currently inside a
   /// conditionally-evaluated expression.
   template <class T, class... As>
-  void pushFullExprCleanup(CleanupKind kind, As... a) {
-    if (!isInConditionalBranch())
-      return ehStack.pushCleanup<T>(kind, a...);
+  PendingCleanupEntry *pushFullExprCleanup(CleanupKind kind, As... a) {
+    if (!isInConditionalBranch()) {
+      ehStack.pushCleanup<T>(kind, a...);
+      return nullptr;
+    }
 
     // Defer the cleanup until the FullExprCleanupScope exits. We can't push
     // to the EH stack now because the ternary's inner LexicalScope would pop
@@ -1220,6 +1223,7 @@ public:
     Address activeFlag = createCleanupActiveFlag();
     deferredConditionalCleanupStack.push_back(
         PendingCleanupEntry{kind, a..., activeFlag});
+    return &deferredConditionalCleanupStack.back();
   }
 
   /// Push a cleanup and record it for deferred deactivation. The cleanup will
@@ -1643,7 +1647,8 @@ public:
                    QualType type);
 
   void pushDestroy(CleanupKind kind, Address addr, QualType type,
-                   Destroyer *destroyer);
+                   Destroyer *destroyer,
+                   mlir::DictionaryAttr temporaryIdentity = {});
 
   void pushLifetimeExtendedDestroy(CleanupKind kind, Address addr,
                                    QualType type, Destroyer *destroyer,
@@ -2052,9 +2057,10 @@ public:
 
   void emitCXXTemporary(const CXXTemporary *temporary, QualType tempType,
                         Address ptr, const CXXBindTemporaryExpr *binding);
-  void setCXXBindTemporaryObjectIdentity(const CXXBindTemporaryExpr *binding,
-                                         const CXXTemporary *temporary,
-                                         Address address);
+  mlir::DictionaryAttr
+  setCXXBindTemporaryObjectIdentity(const CXXBindTemporaryExpr *binding,
+                                    const CXXTemporary *temporary,
+                                    Address address);
   bool setMaterializedTemporaryObjectIdentity(
       const MaterializeTemporaryExpr *temporary, Address address);
   // Mint identity without attaching storage ownership or transferring temporaries.

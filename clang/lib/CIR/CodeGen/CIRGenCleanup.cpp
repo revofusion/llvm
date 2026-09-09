@@ -336,7 +336,7 @@ CIRGenFunction::getMaterializedTemporaryDeclarationOrdinal(
   return ordinal->second;
 }
 
-void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
+mlir::DictionaryAttr CIRGenFunction::setCXXBindTemporaryObjectIdentity(
     const CXXBindTemporaryExpr *binding, const CXXTemporary *temporary,
     Address address) {
   assert(binding && temporary &&
@@ -347,7 +347,7 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
   if (!identityOwner) {
     cgm.errorNYI(binding->getSourceRange(),
                  "temporary cleanup storage has no producer operation");
-    return;
+    return {};
   }
   // A CXXBindTemporaryExpr constructed directly into the function return
   // value transfers destruction to the caller. The return alloca is storage,
@@ -356,7 +356,7 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
   // identity on this storage.
   if (returnValue.isValid() && alloca &&
       alloca == returnValue.getUnderlyingAllocaOp())
-    return;
+    return {};
 
   // Structured-op region builders run before the enclosing operation is
   // attached to its owner, so the alloca's parent chain is not always
@@ -377,12 +377,12 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
     if (!destructor)
       reason += " destructor";
     cgm.errorNYI(binding->getSourceRange(), reason);
-    return;
+    return {};
   }
   if (begin.isInvalid() || end.isInvalid()) {
     cgm.errorNYI(binding->getSourceRange(),
                  "temporary identity has invalid source provenance");
-    return;
+    return {};
   }
 
   // Keep allocation locations aligned with their exact AST temporary. Derived
@@ -407,7 +407,7 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
     cgm.errorNYI(binding->getSourceRange(),
                  "temporary cleanup has no owning-declaration preorder "
                  "identity");
-    return;
+    return {};
   }
   identity.set("declaration_ordinal",
                builder.getI64IntegerAttr(*declarationOrdinal));
@@ -454,7 +454,7 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
                                        destructorUSR)) {
     cgm.errorNYI(binding->getSourceRange(),
                  "temporary cleanup destructor has no exact canonical USR");
-    return;
+    return {};
   }
   identity.set("destructor_usr", builder.getStringAttr(destructorUSR));
   bool requiresObservedConstructorCall = false;
@@ -485,7 +485,7 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
             binding->getSourceRange(),
             "aggregate temporary cleanup constructor has no exact canonical "
             "RecordDecl USR");
-        return;
+        return {};
       }
       // Aggregate initialization has no constructor FunctionDecl or ABI call.
       // Its exact producer is the canonical RecordDecl plus this semantic
@@ -523,7 +523,7 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
       cgm.errorNYI(
           binding->getSourceRange(),
           "temporary call-result producer has no exact canonical USR");
-      return;
+      return {};
     }
     identity.set("construction_producer_usr",
                  builder.getStringAttr(producerUSR));
@@ -538,7 +538,7 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
                                          constructorUSR)) {
       cgm.errorNYI(binding->getSourceRange(),
                    "temporary cleanup constructor has no exact canonical USR");
-      return;
+      return {};
     }
     identity.set("constructor_usr", builder.getStringAttr(constructorUSR));
     // A member of a class-template specialization has a position-spelled
@@ -559,7 +559,7 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
     cgm.errorNYI(binding->getSourceRange(),
                  "automatic cleanup identity lacks an exact destination for "
                  "late temporary transfer");
-    return;
+    return {};
   }
   temporaryIdentity = *transferredIdentity;
   bool matchedExistingTuple = false;
@@ -577,13 +577,15 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
           existingOrdinal.getValue().getZExtValue() != *declarationOrdinal)
         continue;
       matchedExistingTuple = true;
-      if (existingIdentity != temporaryIdentity)
+      if (existingIdentity != temporaryIdentity) {
         cgm.errorNYI(binding->getSourceRange(),
                      "conflicting automatic temporary identities");
+        return {};
+      }
     }
   }
   if (matchedExistingTuple)
-    return;
+    return temporaryIdentity;
   llvm::SmallVector<mlir::Attribute> identities;
   if (existing)
     identities.append(existing.begin(), existing.end());
@@ -594,6 +596,7 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
   else
     identityOwner->setAttr("cir.ast_temporary_object_identities",
                            builder.getArrayAttr(identities));
+  return temporaryIdentity;
 }
 bool CIRGenFunction::setMaterializedTemporaryObjectIdentity(
     const MaterializeTemporaryExpr *temporary, Address address) {
@@ -1009,8 +1012,9 @@ CIRGenFunction::setCXXAutomaticObjectIdentity(const VarDecl *variable,
 void CIRGenFunction::emitCXXTemporary(const CXXTemporary *temporary,
                                       QualType tempType, Address ptr,
                                       const CXXBindTemporaryExpr *binding) {
-  setCXXBindTemporaryObjectIdentity(binding, temporary, ptr);
-  pushDestroy(NormalAndEHCleanup, ptr, tempType, destroyCXXObject);
+  mlir::DictionaryAttr identity =
+      setCXXBindTemporaryObjectIdentity(binding, temporary, ptr);
+  pushDestroy(NormalAndEHCleanup, ptr, tempType, destroyCXXObject, identity);
 }
 
 Address CIRGenFunction::createCleanupActiveFlag() {
@@ -1214,13 +1218,6 @@ void CIRGenFunction::FullExprCleanupScope::exit(
                   entry.addr.getPointer().getDefiningOp()->getBlock()) &&
                  "alloca and cast are in different blocks");
 
-          // Preserve every exact binding identity when one conditional cleanup
-          // guards materialized storage shared by multiple alternatives.
-          mlir::ArrayAttr conditionalCleanupIdentities;
-          if (entry.destroyer == destroyCXXObject)
-            conditionalCleanupIdentities =
-                alloca.getAstTemporaryObjectIdentitiesAttr();
-
           mlir::Value flag =
               cgf.builder.createLoad(scope.getLoc(), entry.activeFlag);
           cir::IfOp cleanupGuard = cir::IfOp::create(
@@ -1229,9 +1226,9 @@ void CIRGenFunction::FullExprCleanupScope::exit(
                 cgf.emitDestroy(entry.addr, entry.type, entry.destroyer);
                 cgf.builder.createYield(loc);
               });
-          if (conditionalCleanupIdentities)
+          if (entry.conditionalIdentities)
             cleanupGuard.setAstConditionalCleanupIdentitiesAttr(
-                conditionalCleanupIdentities);
+                entry.conditionalIdentities);
         } else {
           cgf.emitDestroy(entry.addr, entry.type, entry.destroyer);
         }

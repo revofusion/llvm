@@ -10,6 +10,9 @@
 // RUN: echo "_Z27selected_structured_cleanupv" > %t.automatic.roots
 // RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.automatic.roots -skip-function-bodies %s -o %t.automatic.cir
 // RUN: FileCheck --check-prefix=AUTOMATIC --input-file=%t.automatic.cir %s
+// RUN: echo "selected_conditional_result" > %t.conditional.roots
+// RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.conditional.roots -skip-function-bodies %s -o %t.conditional.cir
+// RUN: FileCheck --check-prefix=CONDITIONAL --input-file=%t.conditional.cir %s
 
 struct Big {
   int value;
@@ -94,3 +97,17 @@ void selected_structured_cleanup() {
 // AUTOMATIC-SAME: ast_automatic_object_identity
 // AUTOMATIC-SAME: declaration_ordinal = 0 : i64
 // AUTOMATIC-SAME: transferred_to_automatic_decl_ordinal = 0 : i64
+
+extern "C" void selected_conditional_result(bool choose, const Adapter &adapter) {
+  choose ? adapter.make() : adapter.make();
+}
+
+// The arms share storage, not lifetimes. Each successful arm activates only its
+// own binding, and each deferred guard must destroy that same binding.
+// CONDITIONAL-LABEL: cir.func{{.*}} @selected_conditional_result
+// CONDITIONAL: ast_temporary_object_identities =
+// CONDITIONAL-SAME: {{\[}}[[LEFT:\{[^}]*declaration_ordinal = 0 : i64[^}]*\}]], [[RIGHT:\{[^}]*declaration_ordinal = 1 : i64[^}]*\}]]{{\]}}
+// CONDITIONAL: cir.ast_temporary_cleanup_activation = {{\[}}[[LEFT]]{{\]}}
+// CONDITIONAL: cir.ast_temporary_cleanup_activation = {{\[}}[[RIGHT]]{{\]}}
+// CONDITIONAL: ast_conditional_cleanup_identities = {{\[}}[[RIGHT]]{{\]}}
+// CONDITIONAL: ast_conditional_cleanup_identities = {{\[}}[[LEFT]]{{\]}}
