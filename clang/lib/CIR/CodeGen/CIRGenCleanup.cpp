@@ -472,12 +472,9 @@ void CIRGenFunction::setCXXBindTemporaryObjectIdentity(
   if (const auto *construct = dyn_cast<CXXConstructExpr>(subExpr)) {
     constructor = construct->getConstructor();
   } else if (const auto *init = dyn_cast<InitListExpr>(subExpr)) {
-    if (getContext().getAsConstantArrayType(init->getType())) {
-      const Expr *filler = init->getArrayFiller();
-      const auto *construct = dyn_cast_or_null<CXXConstructExpr>(
-          filler ? filler->IgnoreParenImpCasts() : nullptr);
-      constructor = construct ? construct->getConstructor() : nullptr;
-    } else {
+    // Array initialization has no whole-array constructor. Constructors for
+    // explicit elements and implicit fillers belong to the individual elements.
+    if (!getContext().getAsConstantArrayType(init->getType())) {
       const CXXRecordDecl *record = init->getType()->getAsCXXRecordDecl();
       if (record && record->getDefinition())
         record = record->getDefinition();
