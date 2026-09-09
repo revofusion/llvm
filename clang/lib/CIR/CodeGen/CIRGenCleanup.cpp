@@ -39,6 +39,11 @@ public:
       llvm::DenseMap<const MaterializeTemporaryExpr *, uint64_t> &materialized)
       : index(index), materialized(materialized) {}
 
+  // Codegen evaluates synthesized range-for begin/end initializers too. Keep
+  // their temporaries in this owner's semantic preorder; the explicit
+  // declaration/lambda/block cutoffs below still exclude nested owners.
+  bool shouldVisitImplicitCode() const { return true; }
+
   bool VisitCXXBindTemporaryExpr(CXXBindTemporaryExpr *temporary) {
     index.try_emplace(temporary, index.size());
     return true;

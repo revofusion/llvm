@@ -737,6 +737,18 @@ std::string mangledFunctionAnchor(
       anchor += "#function-argowners:" +
                 sha256Hex(
                     {"function-template-record-owners-v1", argumentOwners});
+    // A method's raw USR can erase the identity of its enclosing closure.
+    // Follow the actual lexical record owner, not a mangler-local ordinal;
+    // each enclosing lambda is owned outside the current method body.
+    if (const auto *method = dyn_cast<CXXMethodDecl>(function)) {
+      auto parentIdentity =
+          recordDeclIdentityImpl(cgm, method->getParent(), inProgress);
+      if (!parentIdentity || parentIdentity->empty())
+        return {};
+      anchor += "#function-record-owner:" +
+                sha256Hex(
+                    {"function-lexical-record-owner-v1", *parentIdentity});
+    }
     return anchor;
   }
   GlobalDecl target;

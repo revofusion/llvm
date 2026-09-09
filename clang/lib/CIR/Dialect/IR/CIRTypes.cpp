@@ -12,6 +12,7 @@
 
 #include "clang/CIR/Dialect/IR/CIRTypes.h"
 
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Dialect/Ptr/IR/MemorySpaceInterfaces.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -28,6 +29,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/ErrorHandling.h"
 
 //===----------------------------------------------------------------------===//
 // CIR Helpers
@@ -601,20 +603,31 @@ void RecordType::removeABIConversionNamePrefix() {
 // Data Layout information for types
 //===----------------------------------------------------------------------===//
 
+// CIRGenerator installs the target's LLVM data layout as DLTI. Query its
+// pointer entries rather than assuming the host's pointer representation.
+static mlir::LLVM::LLVMPointerType
+getTargetLayoutPointer(cir::PointerType type) {
+  unsigned addressSpace = 0;
+  if (auto space = type.getAddrSpace()) {
+    auto target = mlir::dyn_cast<cir::TargetAddressSpaceAttr>(space);
+    if (!target)
+      llvm::report_fatal_error(
+          "CIR pointer layout requires a resolved target address space");
+    addressSpace = target.getValue();
+  }
+  return mlir::LLVM::LLVMPointerType::get(type.getContext(), addressSpace);
+}
+
 llvm::TypeSize
 PointerType::getTypeSizeInBits(const ::mlir::DataLayout &dataLayout,
                                ::mlir::DataLayoutEntryListRef params) const {
-  // FIXME: improve this in face of address spaces
-  assert(!cir::MissingFeatures::dataLayoutPtrHandlingBasedOnLangAS());
-  return llvm::TypeSize::getFixed(64);
+  return dataLayout.getTypeSizeInBits(getTargetLayoutPointer(*this));
 }
 
 uint64_t
 PointerType::getABIAlignment(const ::mlir::DataLayout &dataLayout,
                              ::mlir::DataLayoutEntryListRef params) const {
-  // FIXME: improve this in face of address spaces
-  assert(!cir::MissingFeatures::dataLayoutPtrHandlingBasedOnLangAS());
-  return 8;
+  return dataLayout.getTypeABIAlignment(getTargetLayoutPointer(*this));
 }
 
 llvm::TypeSize

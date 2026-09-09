@@ -93,6 +93,8 @@ struct LoweringPreparePass
   void lowerComplexMulOp(cir::ComplexMulOp op);
   void lowerGetGlobalOp(cir::GetGlobalOp op);
   void lowerGlobalOp(cir::GlobalOp op);
+  void attestGlobalStorageInitializer(cir::GlobalOp op,
+                                      bool semanticAggregate = false);
   void lowerThreeWayCmpOp(cir::CmpThreeWayOp op);
   void lowerArrayDtor(cir::ArrayDtor op);
   void lowerArrayCtor(cir::ArrayCtor op);
@@ -1729,7 +1731,50 @@ LoweringPreparePass::defineGlobalThreadLocalInitAlias(cir::GlobalOp op,
   return alias;
 }
 
+void LoweringPreparePass::attestGlobalStorageInitializer(
+    cir::GlobalOp op, bool semanticAggregate) {
+  auto initialValue = op.getInitialValue();
+  if (!initialValue)
+    return;
+  auto constant = mlir::dyn_cast<mlir::TypedAttr>(*initialValue);
+  mlir::Type type = op.getSymType();
+  if (!constant || constant.getType() != type ||
+      !mlir::isa<cir::ArrayType, cir::RecordType>(type))
+    return;
+  const bool zero = mlir::isa<cir::ZeroAttr>(constant);
+  const bool undefined = mlir::isa<cir::UndefAttr>(constant);
+  if (!zero && !undefined && !semanticAggregate)
+    return;
+  if (zero && !semanticAggregate && !op->hasAttr("cir.const_storage") &&
+      mlir::isa<cir::ArrayType>(type)) {
+    mlir::Type element = type;
+    while (auto array = mlir::dyn_cast<cir::ArrayType>(element))
+      element = array.getElementType();
+    // Source integer arrays retain their existing semantic constant values.
+    // An explicit hoisted storage witness remains authoritative instead.
+    if (mlir::isa<cir::IntType>(element))
+      return;
+  }
+  // This attests only the actual initial storage bytes. Source declaration,
+  // constructor/destructor and active-union semantics remain independent.
+  CIRBaseBuilderTy builder(getContext());
+  cir::CIRDataLayout layout(mlirModule);
+  mlir::NamedAttrList storage;
+  storage.set("version", builder.getI64IntegerAttr(1));
+  storage.set("kind", builder.getStringAttr(
+                          zero ? "raw_zero_storage"
+                               : undefined ? "raw_undefined_storage"
+                                           : "semantic_aggregate"));
+  storage.set("storage_type", mlir::TypeAttr::get(type));
+  storage.set("size_bytes", builder.getI64IntegerAttr(
+                                layout.getTypeAllocSize(type).getFixedValue()));
+  storage.set("alignment_bytes", builder.getI64IntegerAttr(
+                                     layout.layout.getTypeABIAlignment(type)));
+  op->setAttr("cir.const_storage", storage.getDictionary(&getContext()));
+}
+
 void LoweringPreparePass::lowerGlobalOp(GlobalOp op) {
+  attestGlobalStorageInitializer(op);
   // Static locals are handled separately via guard variables.
   if (op.getStaticLocalGuard())
     return;
@@ -2399,23 +2444,7 @@ void LoweringPreparePass::lowerStoreOfConstAggregate(cir::StoreOp op) {
   cir::GlobalOp gv = getOrCreateConstAggregateGlobal(builder, op.getLoc(),
                                                      baseName, ty, constant);
   cir::copyDiscardableAttrs(constOp.getOperation(), gv.getOperation());
-  // This global is an immutable storage template for the replaced store.
-  // Zero bytes do not select an active union member or complete an object's
-  // lifetime. Preserve that distinction rather than inventing a field-wise
-  // semantic initializer when the source aggregate has bases or padding.
-  cir::CIRDataLayout storageLayout(mlirModule);
-  mlir::NamedAttrList storage;
-  storage.set("version", builder.getI64IntegerAttr(1));
-  storage.set("kind", builder.getStringAttr(
-                          mlir::isa<cir::ZeroAttr>(constant)
-                              ? "raw_zero_storage"
-                              : "semantic_aggregate"));
-  storage.set("storage_type", mlir::TypeAttr::get(ty));
-  storage.set("size_bytes", builder.getI64IntegerAttr(
-                                storageLayout.getTypeAllocSize(ty).getFixedValue()));
-  storage.set("alignment_bytes", builder.getI64IntegerAttr(
-                                     storageLayout.layout.getTypeABIAlignment(ty)));
-  gv->setAttr("cir.const_storage", storage.getDictionary(&getContext()));
+  attestGlobalStorageInitializer(gv, /*semanticAggregate=*/true);
   // A value-initialized member pointer has no initializer expression, so the
   // constant carries no target identity to copy. The alloca this store
   // initializes was annotated from the variable's declared type, and the CIR

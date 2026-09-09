@@ -11,6 +11,7 @@
 
 #include "mlir/Dialect/OpenACC/OpenACCOpsDialect.h.inc"
 #include "mlir/Dialect/OpenMP/OpenMPOpsDialect.h.inc"
+#include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Pass/Pass.h"
@@ -1075,6 +1076,104 @@ populateCXXABIConversionTarget(mlir::ConversionTarget &target,
 // The Pass
 //===----------------------------------------------------------------------===//
 
+// Literal CIR aggregates are physical types, not Clang declarations. In
+// particular lowerMethodType creates the Itanium member-pointer storage pair.
+// Describe the final type closure without inventing source fields or assigning
+// source semantics to a structurally identical ABI tuple.
+static mlir::LogicalResult
+appendLiteralStorageLayouts(mlir::ModuleOp mod,
+                           const mlir::DataLayout &dataLayout) {
+  auto schema = mod->getAttrOfType<mlir::DictionaryAttr>(
+      "cir.record_storage_layouts");
+  if (!schema || !schema.getAs<mlir::ArrayAttr>("records") ||
+      !schema.getAs<mlir::IntegerAttr>("version") ||
+      schema.getAs<mlir::IntegerAttr>("version").getInt() != 1)
+    return mod.emitError("missing or unsupported producer storage layout graph");
+
+  mlir::Builder builder(mod.getContext());
+  llvm::SmallVector<mlir::Attribute> aggregates;
+  mlir::AttrTypeWalker walker;
+  bool valid = true;
+  walker.addWalk([&](cir::RecordType type) {
+    if (type.getName() || !type.isComplete())
+      return;
+    const llvm::TypeSize extent = dataLayout.getTypeSize(type);
+    const uint64_t alignment = dataLayout.getTypeABIAlignment(type);
+    if (extent.isScalable() || !alignment) {
+      valid = false;
+      return;
+    }
+    const uint64_t size = extent.getFixedValue();
+    uint64_t covered = 0;
+    llvm::SmallVector<mlir::Attribute> slots, padding;
+    auto addPadding = [&](uint64_t offset, uint64_t bytes) {
+      if (!bytes)
+        return;
+      mlir::NamedAttrList range;
+      range.set("offset_bytes", builder.getI64IntegerAttr(offset));
+      range.set("size_bytes", builder.getI64IntegerAttr(bytes));
+      padding.push_back(range.getDictionary(mod.getContext()));
+    };
+    for (auto [index, member] : llvm::enumerate(type.getMembers())) {
+      const llvm::TypeSize memberSize = dataLayout.getTypeSize(member);
+      const uint64_t offset = type.getElementOffset(dataLayout, index);
+      if (memberSize.isScalable() || offset > size ||
+          memberSize.getFixedValue() > size - offset ||
+          (!type.isUnion() && offset < covered)) {
+        valid = false;
+        return;
+      }
+      const uint64_t bytes = memberSize.getFixedValue();
+      const bool isPadding = !type.isUnion() && type.getPadded() &&
+                             index + 1 == type.getNumElements();
+      if (!type.isUnion() && offset > covered)
+        addPadding(covered, offset - covered);
+      if (isPadding)
+        addPadding(offset, bytes);
+      covered = std::max(covered, offset + bytes);
+      mlir::NamedAttrList slot;
+      slot.set("index", builder.getI64IntegerAttr(index));
+      slot.set("type", mlir::TypeAttr::get(member));
+      slot.set("offset_bytes", builder.getI64IntegerAttr(offset));
+      slot.set("size_bytes", builder.getI64IntegerAttr(bytes));
+      slot.set("kind", builder.getStringAttr(isPadding ? "padding" : "storage"));
+      slots.push_back(slot.getDictionary(mod.getContext()));
+    }
+    addPadding(covered, size - covered);
+    mlir::NamedAttrList entry;
+    entry.set("kind", builder.getStringAttr("literal_aggregate"));
+    entry.set("type", mlir::TypeAttr::get(type));
+    entry.set("size_bytes", builder.getI64IntegerAttr(size));
+    entry.set("alignment_bytes", builder.getI64IntegerAttr(alignment));
+    entry.set("is_union", builder.getBoolAttr(type.isUnion()));
+    entry.set("slots", builder.getArrayAttr(slots));
+    entry.set("padding", builder.getArrayAttr(padding));
+    if (auto unionType = mlir::dyn_cast<cir::UnionType>(type))
+      if (mlir::Type storage = unionType.getUnionStorageType(dataLayout))
+        entry.set("union_storage_type", mlir::TypeAttr::get(storage));
+    aggregates.push_back(entry.getDictionary(mod.getContext()));
+  });
+  mod.walk([&](mlir::Operation *op) {
+    walker.walk(op->getAttrDictionary());
+    for (mlir::Type type : op->getOperandTypes())
+      walker.walk(type);
+    for (mlir::Type type : op->getResultTypes())
+      walker.walk(type);
+    for (mlir::Region &region : op->getRegions())
+      for (mlir::Block &block : region)
+        for (mlir::BlockArgument argument : block.getArguments())
+          walker.walk(argument.getType());
+  });
+  if (!valid)
+    return mod.emitError("contradictory exact literal aggregate storage layout");
+  mlir::NamedAttrList updated(schema);
+  updated.set("version", builder.getI64IntegerAttr(2));
+  updated.set("physical_aggregates", builder.getArrayAttr(aggregates));
+  mod->setAttr("cir.record_storage_layouts",
+               updated.getDictionary(mod.getContext()));
+  return mlir::success();
+}
+
 void CXXABILoweringPass::runOnOperation() {
   auto mod = mlir::cast<mlir::ModuleOp>(getOperation());
   mlir::MLIRContext *ctx = mod.getContext();
@@ -1106,8 +1205,10 @@ void CXXABILoweringPass::runOnOperation() {
   ops.push_back(mod);
   cir::collectUnreachable(mod, ops);
 
-  if (failed(mlir::applyPartialConversion(ops, target, std::move(patterns))))
+  if (failed(mlir::applyPartialConversion(ops, target, std::move(patterns)))) {
     signalPassFailure();
+    return;
+  }
 
   // ModuleOp is legal during dialect conversion, but its producer storage
   // witnesses contain exact TypeAttrs just like operation metadata. Transport
@@ -1194,6 +1295,12 @@ void CXXABILoweringPass::runOnOperation() {
       return;
     }
     mod->setAttr("cir.record_storage_layouts", converted);
+  }
+
+  if (mod->hasAttr("cir.record_storage_layouts") &&
+      failed(appendLiteralStorageLayouts(mod, dataLayout))) {
+    signalPassFailure();
+    return;
   }
 
   typeConverter.restoreRecordTypeNames();
