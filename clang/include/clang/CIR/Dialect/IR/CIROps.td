@@ -724,6 +724,17 @@ def CIR_AllocaOp : CIR_Op<"alloca", [
     temporaries, parameter shadows and shared NRVO return storage do not carry
     this single-declaration identity.
 
+    The optional discardable `ast_array_init_cursor` dictionary preserves the
+    exact pointer-to-element QualType of compiler-owned array fill storage.
+    `function` and `expression_ordinal` identify the array expression in the
+    concrete function's all-expression AST preorder (implicit expressions and
+    capture initializers included, nested callable bodies excluded, repeated
+    nodes numbered once). `array_type` and `source_type` preserve the complete
+    source qualifier and ABI layers before CIR type erasure; `storage_schema`
+    binds the pointer type to the allocation. Consumers recover typedef
+    provenance from that exact AST expression and check the pointer-to-element
+    transform against both encoded types. Names and locations are not authority.
+
     The result type is a pointer to the input's type.
 
     Example:

@@ -593,6 +593,10 @@ public:
       arrayIndirectionExpressionOrdinals;
   std::optional<uint64_t>
   getArrayIndirectionExpressionOrdinal(const clang::UnaryOperator *expression);
+  const clang::FunctionDecl *arrayInitCursorIndexOwner = nullptr;
+  llvm::DenseMap<const clang::Expr *, uint64_t> arrayInitCursorExpressionOrdinals;
+  std::optional<uint64_t>
+  getArrayInitCursorExpressionOrdinal(const clang::Expr *expression);
   std::string getCounterRefTmpAsString();
   std::string getCounterAggTmpAsString();
   std::string getMaterializedTemporaryInstanceToken();

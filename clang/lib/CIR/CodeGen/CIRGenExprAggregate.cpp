@@ -922,6 +922,16 @@ void AggExprEmitter::emitArrayInit(Address destPtr, cir::ArrayType arrayTy,
     // to store the pointer to first unitialized element
     const Address tmpAddr = cgf.createTempAlloca(
         cirElementPtrType, cgf.getPointerAlign(), loc, "arrayinit.temp");
+    // Preserve the source owner before QualType is erased into CIR types.
+    // The expression ordinal also lets consumers recover typedef provenance.
+    auto cursorFunction = mlir::dyn_cast_or_null<cir::FuncOp>(cgf.curFn);
+    auto cursorOrdinal = cgf.getArrayInitCursorExpressionOrdinal(e);
+    if (cursorFunction && cursorOrdinal)
+      cgf.cgm.setArrayInitCursorMetadata(
+          tmpAddr.getUnderlyingAllocaOp(), arrayQTy, elementPtrType,
+          mlir::FlatSymbolRefAttr::get(&cgf.getMLIRContext(),
+                                      cursorFunction.getSymName()),
+          *cursorOrdinal);
     LValue tmpLV = cgf.makeAddrLValue(tmpAddr, elementPtrType);
     cgf.emitStoreThroughLValue(RValue::get(element), tmpLV);
 

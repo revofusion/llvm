@@ -192,6 +192,36 @@ private:
   uint64_t nextOrdinal = 0;
 };
 
+// Every expression is numbered before filtering by the array-init lowering.
+// This is a concrete function's AST preorder, independent of CIR emission.
+class ArrayInitCursorExpressionOrdinalFinder
+    : public RecursiveASTVisitor<ArrayInitCursorExpressionOrdinalFinder> {
+public:
+  explicit ArrayInitCursorExpressionOrdinalFinder(
+      llvm::DenseMap<const Expr *, uint64_t> &index) : index(index) {}
+  bool shouldVisitImplicitCode() const { return true; }
+  bool VisitExpr(Expr *expression) {
+    if (!index.count(expression))
+      index.try_emplace(expression, index.size());
+    return true;
+  }
+  bool TraverseDecl(Decl *declaration) {
+    if (isa_and_nonnull<FunctionDecl>(declaration))
+      return true;
+    return RecursiveASTVisitor<
+        ArrayInitCursorExpressionOrdinalFinder>::TraverseDecl(declaration);
+  }
+  bool TraverseBlockExpr(BlockExpr *) { return true; }
+  bool TraverseLambdaExpr(LambdaExpr *lambda) {
+    for (Expr *capture : lambda->capture_inits())
+      if (capture && !TraverseStmt(capture))
+        return false;
+    return true;
+  }
+private:
+  llvm::DenseMap<const Expr *, uint64_t> &index;
+};
+
 std::optional<uint64_t>
 getAutomaticObjectDeclarationOrdinal(const FunctionDecl *function,
                                      const VarDecl *target) {
@@ -248,6 +278,25 @@ std::optional<uint64_t> CIRGenFunction::getArrayIndirectionExpressionOrdinal(
   }
   auto ordinal = arrayIndirectionExpressionOrdinals.find(expression);
   if (ordinal == arrayIndirectionExpressionOrdinals.end())
+    return std::nullopt;
+  return ordinal->second;
+}
+
+std::optional<uint64_t> CIRGenFunction::getArrayInitCursorExpressionOrdinal(
+    const Expr *expression) {
+  const auto *function = dyn_cast_or_null<FunctionDecl>(curCodeDecl);
+  if (!expression || !function || !function->hasBody())
+    return std::nullopt;
+  if (arrayInitCursorIndexOwner != function) {
+    arrayInitCursorIndexOwner = nullptr;
+    arrayInitCursorExpressionOrdinals.clear();
+    ArrayInitCursorExpressionOrdinalFinder finder(arrayInitCursorExpressionOrdinals);
+    if (!finder.TraverseStmt(const_cast<Stmt *>(function->getBody())))
+      return std::nullopt;
+    arrayInitCursorIndexOwner = function;
+  }
+  auto ordinal = arrayInitCursorExpressionOrdinals.find(expression);
+  if (ordinal == arrayInitCursorExpressionOrdinals.end())
     return std::nullopt;
   return ordinal->second;
 }

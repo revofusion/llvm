@@ -3517,6 +3517,20 @@ mlir::ArrayAttr CIRGenModule::buildCastEndpointSourceType(QualType type) {
   castEndpointSourceTypeCache.try_emplace(cacheKey, result);
   return result;
 }
+
+void CIRGenModule::setArrayInitCursorMetadata(
+    mlir::Operation *op, QualType arrayType, QualType pointerType,
+    mlir::FlatSymbolRefAttr function, uint64_t expressionOrdinal) {
+  mlir::NamedAttrList identity;
+  identity.set("function", function);
+  identity.set("expression_ordinal", builder.getI64IntegerAttr(expressionOrdinal));
+  identity.set("array_type", buildCastEndpointSourceType(arrayType));
+  identity.set("source_type", buildCastEndpointSourceType(pointerType));
+  identity.set("storage_schema",
+               mlir::TypeAttr::get(getTypes().convertType(pointerType)));
+  op->setAttr("ast_array_init_cursor",
+              identity.getDictionary(&getMLIRContext()));
+}
 mlir::StringAttr CIRGenModule::getSourceTypeSpelling(QualType type) {
   auto [cached, inserted] = sourceTypeSpellingCache.try_emplace(type);
   if (inserted)

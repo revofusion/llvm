@@ -934,6 +934,11 @@ public:
   /// Preserve the exact fixed-array QualType and terminal RecordDecl identity
   /// on automatic-variable and compiler-created object-array storage.
   void setObjectArrayAllocationMetadata(mlir::Operation *op, QualType type);
+  /// Exact pointer-to-array-element transform for compiler-owned fill cursors.
+  void setArrayInitCursorMetadata(mlir::Operation *op, QualType arrayType,
+                                  QualType pointerType,
+                                  mlir::FlatSymbolRefAttr function,
+                                  uint64_t expressionOrdinal);
   /// Preserve the exact QualType and terminal RecordDecl identity on
   /// compiler-created materialized-temporary storage.
   void setObjectStorageMetadata(mlir::Operation *op, QualType type);
