@@ -1143,6 +1143,28 @@ void CXXABILoweringPass::runOnOperation() {
           valid = false;
           break;
         }
+        auto padding = record.getAs<mlir::ArrayAttr>("padding");
+        const uint64_t extent = dataLayout.getTypeSize(type.getValue()).getFixedValue();
+        if (!padding) {
+          valid = false;
+          break;
+        }
+        for (mlir::Attribute paddingValue : padding) {
+          auto range = mlir::dyn_cast<mlir::DictionaryAttr>(paddingValue);
+          auto offset =
+              range ? range.getAs<mlir::IntegerAttr>("offset_bytes") : nullptr;
+          auto size =
+              range ? range.getAs<mlir::IntegerAttr>("size_bytes") : nullptr;
+          if (!offset || !size || offset.getInt() < 0 || size.getInt() < 0 ||
+              static_cast<uint64_t>(offset.getInt()) > extent ||
+              static_cast<uint64_t>(size.getInt()) >
+                  extent - static_cast<uint64_t>(offset.getInt())) {
+            valid = false;
+            break;
+          }
+        }
+        if (!valid)
+          break;
         for (mlir::Attribute slotValue : slots) {
           auto slot = mlir::dyn_cast<mlir::DictionaryAttr>(slotValue);
           auto slotType = slot ? slot.getAs<mlir::TypeAttr>("type") : nullptr;

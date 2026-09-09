@@ -637,14 +637,15 @@ llvm::TypeSize
 UnionType::getTypeSizeInBits(const mlir::DataLayout &dataLayout,
                              mlir::DataLayoutEntryListRef params) const {
   mlir::Type storage = getUnionStorageType(dataLayout);
-  if (!storage)
-    return llvm::TypeSize::getFixed(0);
+  // Empty C++ unions have no alternative, but their producer-emitted padding
+  // is still the complete object's storage (and is emitted by LowerToLLVM).
   // The padding field holds enough bytes to bring the total up to the AST
   // layout size (set by lowerUnion from the ASTRecordLayout).  Include it so
   // getTypeSize agrees with the {storage, padding} LLVM struct that
   // LowerToLLVM emits; without it a containing record adds spurious tail
   // padding via insertPadding, making sizeof and array GEPs wrong.
-  llvm::TypeSize size = dataLayout.getTypeSizeInBits(storage);
+  llvm::TypeSize size = storage ? dataLayout.getTypeSizeInBits(storage)
+                               : llvm::TypeSize::getFixed(0);
   if (mlir::Type pad = getPadding())
     size += dataLayout.getTypeSizeInBits(pad);
   return size;
@@ -655,7 +656,7 @@ UnionType::getABIAlignment(const ::mlir::DataLayout &dataLayout,
                            ::mlir::DataLayoutEntryListRef params) const {
   mlir::Type storage = getUnionStorageType(dataLayout);
   if (!storage)
-    return 1;
+    return getPadding() ? dataLayout.getTypeABIAlignment(getPadding()) : 1;
   return dataLayout.getTypeABIAlignment(storage);
 }
 
