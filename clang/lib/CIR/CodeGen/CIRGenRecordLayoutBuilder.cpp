@@ -1300,9 +1300,22 @@ CIRRecordLowering::storageLayout(cir::RecordType type, bool asBase) {
     if (slot != fieldIdxMap.end())
       member.storageIndex = slot->second;
     member.offsetBits = astRecordLayout.getFieldOffset(field->getFieldIndex());
-    member.sizeBits = field->isBitField()
-                          ? field->getBitWidthValue()
-                          : astContext.getTypeSize(field->getType());
+    if (field->isBitField()) {
+      member.sizeBits = field->getBitWidthValue();
+    } else if (field->isPotentiallyOverlapping()) {
+      // [[no_unique_address]] members occupy only their subobject extent, so
+      // their tail padding may be reused by later members. Report the same
+      // width the storage lowering reserves for them instead of the complete
+      // object size, which would overrun the enclosing record.
+      const ASTRecordLayout &fieldLayout =
+          astContext.getASTRecordLayout(field->getType()->getAsCXXRecordDecl());
+      member.sizeBits = astContext.toBits(
+          fieldLayout.getDataSize() > fieldLayout.getNonVirtualSize()
+              ? fieldLayout.getDataSize()
+              : fieldLayout.getNonVirtualSize());
+    } else {
+      member.sizeBits = astContext.getTypeSize(field->getType());
+    }
     if (field->isBitField()) {
       auto info = bitFields.find(field->getCanonicalDecl());
       if (info != bitFields.end()) {
