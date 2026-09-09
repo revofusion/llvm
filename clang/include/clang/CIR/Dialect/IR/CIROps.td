@@ -649,6 +649,13 @@ def CIR_AllocaOp : CIR_Op<"alloca", [
     the canonical `constructor_record_usr`. Each token and ordinal is a
     producer-owned join across that binding's alloca, constructor, cleanup
     flag, destructor, and compiler-created lifetime events.
+    An implicit aggregate root whose cleanup registration is observable carries
+    `requires_observed_cleanup_activation = true`. Its exact updated dictionary
+    is repeated in `cir.ast_temporary_cleanup_activation` on the newly created
+    cleanup scope, or on the true active-flag store for a deferred conditional
+    cleanup. This registration follows successful initialization; allocation
+    alone is not activation. Externally destructed projected members do not
+    acquire independent temporary cleanup identities on the containing alloca.
     When that binding is constructed directly into an automatic object's
     storage, CIRGen records the destination's exact canonical VarDecl USR and
     FunctionDecl preorder as `transferred_to_automatic_decl_usr` and

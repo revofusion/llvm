@@ -219,11 +219,21 @@ public:
     // whether it was externally destructed.
     bool wasExternallyDestructed = dest.isExternallyDestructed();
     ensureDest(cgf.getLoc(e->getSourceRange()), e->getType());
-    // An outer cleanup can already own destruction, but this CXXBind node
-    // still owns the concrete storage identity. Attach it before emitting the
-    // subexpression so every actual temporary alloca carries exact metadata.
-    cgf.setCXXBindTemporaryObjectIdentity(e, e->getTemporary(),
-                                          dest.getAddress());
+    // A materialized whole-object result still owns its cleanup identity when
+    // its caller schedules destruction. An externally destructed record
+    // member or base is destroyed by its containing object, unlike an array
+    // element whose cleanup is independently emitted by the array destroyer.
+    mlir::Value storage = dest.getAddress().getPointer();
+    while (auto cast = storage.getDefiningOp<cir::CastOp>()) {
+      if (!cast.isAllocaPreservingCast())
+        break;
+      storage = cast.getSrc();
+    }
+    if (!wasExternallyDestructed ||
+        !mlir::isa_and_nonnull<cir::GetMemberOp, cir::BaseClassAddrOp>(
+            storage.getDefiningOp()))
+      cgf.setCXXBindTemporaryObjectIdentity(e, e->getTemporary(),
+                                            dest.getAddress());
 
     // We're going to push a destructor if there isn't already one.
     dest.setExternallyDestructed();

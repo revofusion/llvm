@@ -1243,6 +1243,63 @@ void CIRGenFunction::pushDestroy(QualType::DestructionKind dtorKind,
 void CIRGenFunction::pushDestroy(CleanupKind cleanupKind, Address addr,
                                  QualType type, Destroyer *destroyer) {
   pushFullExprCleanup<DestroyObject>(cleanupKind, addr, type, destroyer);
+
+  // Reserving a materialized aggregate's storage does not initialize it.
+  // This cleanup registration occurs after successful initialization and is
+  // therefore the exact dynamic activation owner, even if the alloca was
+  // hoisted out of a loop. Do not attach member-subobject registrations to
+  // their containing allocation's lifetime.
+  mlir::Value pointer = addr.getPointer();
+  while (auto cast = pointer.getDefiningOp<cir::CastOp>()) {
+    if (!cast.isAllocaPreservingCast())
+      break;
+    pointer = cast.getSrc();
+  }
+  auto alloca = pointer.getDefiningOp<cir::AllocaOp>();
+  if (!alloca || destroyer != destroyCXXObject ||
+      !(cleanupKind & NormalCleanup))
+    return;
+  auto materialized = alloca.getAstMaterializeTemporaryIdentityAttr();
+  auto identities = alloca.getAstTemporaryObjectIdentitiesAttr();
+  auto token = materialized
+                   ? materialized.getAs<mlir::StringAttr>("instance_token")
+                   : nullptr;
+  if (!token || !identities)
+    return;
+  mlir::Operation *activation;
+  if (isInConditionalBranch()) {
+    // pushFullExprCleanup just emitted this exact entry's true flag store.
+    auto store =
+        mlir::dyn_cast<cir::StoreOp>(&*std::prev(builder.getInsertionPoint()));
+    assert(store &&
+           store.getAddr() ==
+               deferredConditionalCleanupStack.back().activeFlag.getPointer());
+    activation = store.getOperation();
+  } else {
+    activation = cast<EHCleanupScope>(*ehStack.begin())
+                     .getCleanupScopeOp()
+                     .getOperation();
+  }
+  llvm::SmallVector<mlir::Attribute> updated;
+  llvm::SmallVector<mlir::Attribute> activated;
+  for (mlir::Attribute attribute : identities) {
+    auto identity = mlir::cast<mlir::DictionaryAttr>(attribute);
+    auto kind = identity.getAs<mlir::StringAttr>("constructor_kind");
+    if (identity.getAs<mlir::StringAttr>("instance_token") == token && kind &&
+        kind.getValue() == "implicit_aggregate_initialization") {
+      mlir::NamedAttrList fields(identity);
+      fields.set("requires_observed_cleanup_activation",
+                 builder.getBoolAttr(true));
+      identity = fields.getDictionary(&getMLIRContext());
+      activated.push_back(identity);
+    }
+    updated.push_back(identity);
+  }
+  if (activated.empty())
+    return;
+  alloca.setAstTemporaryObjectIdentitiesAttr(builder.getArrayAttr(updated));
+  activation->setAttr("cir.ast_temporary_cleanup_activation",
+                      builder.getArrayAttr(activated));
 }
 
 void CIRGenFunction::pushDestroyAndDeferDeactivation(
