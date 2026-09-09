@@ -1866,6 +1866,7 @@ void CIRGenModule::emitGlobalVarDefinition(const clang::VarDecl *vd,
 
   mlir::Attribute init;
   bool needsGlobalCtor = false;
+  bool hasStaticInitializer = false;
   bool needsGlobalDtor =
       !isDefinitionAvailableExternally &&
       vd->needsDestruction(astContext) == QualType::DK_cxx_destructor;
@@ -1914,6 +1915,7 @@ void CIRGenModule::emitGlobalVarDefinition(const clang::VarDecl *vd,
     // to do a RAUW.
     assert(!vd->getType()->isIncompleteType() && "Unexpected incomplete type");
     init = builder.getZeroInitAttr(convertType(vd->getType()));
+    hasStaticInitializer = true;
   } else {
     emitter.emplace(*this);
     mlir::Attribute initializer = emitter->tryEmitForInitializer(*initDecl);
@@ -1935,6 +1937,7 @@ void CIRGenModule::emitGlobalVarDefinition(const clang::VarDecl *vd,
       }
     } else {
       init = initializer;
+      hasStaticInitializer = true;
       // We don't need an initializer, so remove the entry for the delayed
       // initializer position (just in case this entry was delayed) if we
       // also don't need to register a destructor.
@@ -1969,6 +1972,10 @@ void CIRGenModule::emitGlobalVarDefinition(const clang::VarDecl *vd,
   // needed. Early-folded C++ initializers have no ctor region, but retain the
   // same declaration and priority facts as dynamically emitted initializers.
   if (getLangOpts().CPlusPlus) {
+    gv->setAttr("ast_global_initializer_kind",
+                builder.getStringAttr(hasStaticInitializer ? "static"
+                                      : needsGlobalCtor    ? "dynamic"
+                                                           : "unavailable"));
     const VarDecl *canonicalDecl = vd->getCanonicalDecl();
     llvm::SmallString<256> declarationUSR;
     if (!canonicalDecl ||

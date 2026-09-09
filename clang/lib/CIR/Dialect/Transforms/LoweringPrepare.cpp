@@ -1083,9 +1083,14 @@ mlir::DictionaryAttr LoweringPreparePass::buildGlobalLifecycleIdentity(
   mlir::StringAttr declarationUSR =
       source.getAs<mlir::StringAttr>("declaration_usr");
   mlir::IntegerAttr priority = source.getAs<mlir::IntegerAttr>("priority");
+  mlir::StringAttr initializerKind =
+      owner->getAttrOfType<mlir::StringAttr>("ast_global_initializer_kind");
   if (!declarationUSR || declarationUSR.getValue().empty() || !priority ||
       priority.getValue().getBitWidth() != 64 ||
-      priority.getValue().isNegative() || !owner.getSymNameAttr())
+      priority.getValue().isNegative() || !owner.getSymNameAttr() ||
+      !initializerKind ||
+      (initializerKind.getValue() != "static" &&
+       initializerKind.getValue() != "dynamic"))
     return {};
 
   CIRBaseBuilderTy builder(getContext());
@@ -1094,6 +1099,7 @@ mlir::DictionaryAttr LoweringPreparePass::buildGlobalLifecycleIdentity(
                mlir::FlatSymbolRefAttr::get(owner.getSymNameAttr()));
   identity.set("declaration_usr", declarationUSR);
   identity.set("lifecycle_kind", builder.getStringAttr(lifecycle));
+  identity.set("initializer_kind", initializerKind);
   identity.set("priority", priority);
   identity.set("module_order", builder.getI64IntegerAttr(moduleOrder));
   return identity.getDictionary(&getContext());

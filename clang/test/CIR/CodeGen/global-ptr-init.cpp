@@ -22,6 +22,7 @@ int *early_folded_before = &early_folded_anchor - 1;
 
 // CIR: cir.global external @early_folded_before =
 // CIR-SAME: #cir.global_view<@early_folded_anchor, [-1 : i32]>
+// CIR-SAME: ast_global_initializer_kind = "static"
 // CIR-SAME: ast_global_lifecycle_identity =
 // CIR-SAME: declaration_usr = "c:@early_folded_before"
 // CIR-SAME: priority = 65535 : i64
