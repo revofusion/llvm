@@ -14,3 +14,14 @@ B x;
 // CIR: cir.global external @x = #cir.const_record<{#cir.global_view<@_ZTV1B, [0 : i32, 2 : i32]>}> : !rec_B
 // LLVM: @x = global %struct.B { ptr getelementptr inbounds nuw (i8, ptr @_ZTV1B, i64 16) }, align 8
 // OGCG: @x = global %struct.B { ptr getelementptr inbounds inrange(-16, 24) ({ [5 x ptr] }, ptr @_ZTV1B, i32 0, i32 0, i32 2) }, align 8
+
+// Clang folds this relocation even though the pointer formation is undefined.
+// Recording its owner must not depend on emitting a dynamic initializer.
+extern int early_folded_anchor;
+int *early_folded_before = &early_folded_anchor - 1;
+
+// CIR: cir.global external @early_folded_before =
+// CIR-SAME: #cir.global_view<@early_folded_anchor, [-1 : i32]>
+// CIR-SAME: ast_global_lifecycle_identity =
+// CIR-SAME: declaration_usr = "c:@early_folded_before"
+// CIR-SAME: priority = 65535 : i64

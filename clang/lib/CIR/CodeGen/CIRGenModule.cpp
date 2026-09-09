@@ -1965,6 +1965,41 @@ void CIRGenModule::emitGlobalVarDefinition(const clang::VarDecl *vd,
     return;
   }
 
+  // Record the lifecycle owner before deciding whether an init function is
+  // needed. Early-folded C++ initializers have no ctor region, but retain the
+  // same declaration and priority facts as dynamically emitted initializers.
+  if (getLangOpts().CPlusPlus) {
+    const VarDecl *canonicalDecl = vd->getCanonicalDecl();
+    llvm::SmallString<256> declarationUSR;
+    if (!canonicalDecl ||
+        clang::index::generateUSRForDecl(canonicalDecl, declarationUSR)) {
+      gv->removeAttr("ast_global_lifecycle_identity");
+    } else {
+      uint64_t priority = cir::GlobalCtorAttr::getDefaultPriority();
+      if (const auto *initPriority = vd->getAttr<InitPriorityAttr>())
+        priority = initPriority->getPriority();
+
+      if (mlir::DictionaryAttr existing =
+              gv->getAttrOfType<mlir::DictionaryAttr>(
+                  "ast_global_lifecycle_identity")) {
+        mlir::StringAttr existingUSR =
+            existing.getAs<mlir::StringAttr>("declaration_usr");
+        mlir::IntegerAttr existingPriority =
+            existing.getAs<mlir::IntegerAttr>("priority");
+        if (!existingUSR || !existingPriority ||
+            existingUSR.getValue() != declarationUSR ||
+            existingPriority.getInt() != static_cast<int64_t>(priority))
+          gv->removeAttr("ast_global_lifecycle_identity");
+      } else {
+        mlir::NamedAttrList identity;
+        identity.set("declaration_usr", builder.getStringAttr(declarationUSR));
+        identity.set("priority", builder.getI64IntegerAttr(priority));
+        gv->setAttr("ast_global_lifecycle_identity",
+                    identity.getDictionary(&getMLIRContext()));
+      }
+    }
+  }
+
   assert(!cir::MissingFeatures::maybeHandleStaticInExternC());
 
   if (vd->hasAttr<AnnotateAttr>())
