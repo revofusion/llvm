@@ -136,11 +136,25 @@ RValue CIRGenFunction::emitCXXMemberOrOperatorMemberCallExpr(
   const CXXMethodDecl *devirtualizedMethod = nullptr;
   // TODO: This devirtualization logic should be hoisted to the AST layer so it
   // can be shared with classic codegen (see CGExprCXX.cpp).
+  const CXXRecordDecl *bestDynamicDecl = nullptr;
   if (canUseVirtualCall &&
-      md->getDevirtualizedMethod(base, getLangOpts().AppleKext)) {
-    const CXXRecordDecl *bestDynamicDecl = base->getBestDynamicClassType();
+      md->getDevirtualizedMethod(base, getLangOpts().AppleKext))
+    bestDynamicDecl = base->getBestDynamicClassType();
+  else if (canUseVirtualCall && !getLangOpts().AppleKext &&
+           isa<CXXConstructorDecl, CXXDestructorDecl>(curGD.getDecl())) {
+    // During construction/destruction, only this object's active class
+    // supplies the final overrider. An arbitrary pointer of the same static
+    // type (including another object passed to the structor) is not evidence.
+    const Expr *inner = base->IgnoreParenImpCasts();
+    const auto *currentMethod = cast<CXXMethodDecl>(curGD.getDecl());
+    if (isa<CXXThisExpr>(inner) &&
+        inner->getType()->getPointeeCXXRecordDecl() ==
+            currentMethod->getParent())
+      bestDynamicDecl = currentMethod->getParent();
+  }
+  if (bestDynamicDecl)
     devirtualizedMethod = md->getCorrespondingMethodInClass(bestDynamicDecl);
-    assert(devirtualizedMethod);
+  if (devirtualizedMethod) {
     const CXXRecordDecl *devirtualizedClass = devirtualizedMethod->getParent();
     const Expr *inner = base->IgnoreParenBaseCasts();
     auto getCXXRecord = [](const Expr *e) -> const CXXRecordDecl * {
@@ -149,8 +163,9 @@ RValue CIRGenFunction::emitCXXMemberOrOperatorMemberCallExpr(
         return t->getAsCXXRecordDecl();
       return t->getPointeeCXXRecordDecl();
     };
-    if (devirtualizedMethod->getReturnType().getCanonicalType() !=
-        md->getReturnType().getCanonicalType())
+    if (devirtualizedMethod->isPureVirtual() ||
+        devirtualizedMethod->getReturnType().getCanonicalType() !=
+            md->getReturnType().getCanonicalType())
       // If the return types are not the same, this might be a case where more
       // code needs to run to compensate for it. For example, the derived
       // method might return a type that inherits from the return type of MD

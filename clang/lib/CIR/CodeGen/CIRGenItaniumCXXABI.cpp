@@ -551,7 +551,20 @@ mlir::Value CIRGenItaniumCXXABI::emitVirtualDestructorCall(
   const CIRGenFunctionInfo *fnInfo =
       &cgm.getTypes().arrangeCXXStructorDeclaration(globalDecl);
   const cir::FuncType &fnTy = cgm.getTypes().getFunctionType(*fnInfo);
-  auto callee = CIRGenCallee::forVirtual(callExpr, globalDecl, thisAddr, fnTy);
+  CIRGenCallee callee;
+  // A local proof may bypass the vtable, but must not bypass the deleting
+  // destructor. Its exact GlobalDecl owns both destruction and deallocation.
+  // Requiring the same declaration also preserves thisAddr: a different
+  // overrider could require a base adjustment that this path has not emitted.
+  const Expr *receiver = callExpr ? callExpr->getImplicitObjectArgument()
+                                  : delExpr->getArgument();
+  const CXXMethodDecl *exact =
+      dtor->getDevirtualizedMethod(receiver, cgm.getLangOpts().AppleKext);
+  if (exact && exact->getCanonicalDecl() == dtor->getCanonicalDecl())
+    callee = CIRGenCallee::forDirect(
+        cgm.getAddrOfCXXStructor(globalDecl, fnInfo, fnTy), globalDecl);
+  else
+    callee = CIRGenCallee::forVirtual(callExpr, globalDecl, thisAddr, fnTy);
 
   QualType thisTy =
       callExpr ? callExpr->getObjectType() : delExpr->getDestroyedType();
