@@ -13,14 +13,14 @@ unsigned int qualified(unsigned int tag) {
 }
 
 // CHECK-LABEL: cir.func{{.*}} @plain(
-// CHECK: cir.alloca {{.*}}ast_array_init_cursor = {
+// CHECK: cir.alloca {{.*}} : !cir.ptr<[[PLAIN_STORAGE:!cir.ptr<.*>]]> {{.*}}ast_array_init_cursor = {
 // CHECK-SAME: expression_ordinal = {{[0-9]+}} : i64
 // CHECK-SAME: function = @plain
 // CHECK-SAME: source_type = [{{.*}}is_atomic = false{{.*}}is_volatile = false{{.*}}kind = "pointer"{{.*}}is_volatile = false{{.*}}kind = "value"
-// CHECK-SAME: storage_schema = !cir.ptr<!cir.int<u, 32>>
+// CHECK-SAME: storage_schema = [[PLAIN_STORAGE]]
 // CHECK-LABEL: cir.func{{.*}} @qualified(
-// CHECK: cir.alloca {{.*}}ast_array_init_cursor = {
+// CHECK: cir.alloca {{.*}} : !cir.ptr<[[QUALIFIED_STORAGE:!cir.ptr<.*>]]> {{.*}}ast_array_init_cursor = {
 // CHECK-SAME: expression_ordinal = {{[0-9]+}} : i64
 // CHECK-SAME: function = @qualified
 // CHECK-SAME: source_type = [{{.*}}is_atomic = false{{.*}}is_volatile = false{{.*}}kind = "pointer"{{.*}}is_volatile = true{{.*}}kind = "value"
-// CHECK-SAME: storage_schema = !cir.ptr<!cir.int<u, 32>>
+// CHECK-SAME: storage_schema = [[QUALIFIED_STORAGE]]
