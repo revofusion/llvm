@@ -2495,6 +2495,7 @@ void CIRGenModule::applyReplacements() {
           op->hasAttr("ast_automatic_object_completion") ||
           op->hasAttr("ast_temporary_object_identities") ||
           op->hasAttr("ast_temporary_construction_projections") ||
+          op->hasAttr("cir.ast_temporary_cleanup_activation") ||
           op->hasAttr("ast_conditional_cleanup_identities") ||
           op->hasAttr("ast_constructor_call"))
         relevantUsers.insert(op);
@@ -2557,6 +2558,7 @@ void CIRGenModule::applyReplacements() {
               "ast_automatic_object_completion",
               "ast_temporary_object_identities",
               "ast_temporary_construction_projections",
+              "cir.ast_temporary_cleanup_activation",
               "ast_conditional_cleanup_identities", "ast_constructor_call"}) {
           if (mlir::Attribute identity = newAttrs.get(name))
             normalized.set(name,
@@ -3422,21 +3424,26 @@ void CIRGenModule::refreshExactRecordOperationIdentities() {
                {"destination_record_schema", "destination_record_usr"},
                {"replacement_record_schema", "replacement_record_usr"}}));
     }
-    auto temporaryIdentities = operation->getAttrOfType<mlir::ArrayAttr>(
-        "ast_temporary_object_identities");
-    if (!temporaryIdentities)
-      return;
-    llvm::SmallVector<mlir::Attribute> refreshedIdentities;
-    refreshedIdentities.reserve(temporaryIdentities.size());
-    for (mlir::Attribute attribute : temporaryIdentities) {
-      auto identity = mlir::dyn_cast<mlir::DictionaryAttr>(attribute);
-      refreshedIdentities.push_back(
-          identity ? refreshDictionary(identity, {{"constructor_record_schema",
-                                                   "constructor_record_usr"}})
-                   : attribute);
+    // Registration and activation are two carriers of the same exact object
+    // identity. Reconcile both from the completed RecordDecl, just as ABI
+    // replacement above normalizes both endpoints together.
+    for (llvm::StringRef name : {"ast_temporary_object_identities",
+                                 "cir.ast_temporary_cleanup_activation"}) {
+      auto temporaryIdentities =
+          operation->getAttrOfType<mlir::ArrayAttr>(name);
+      if (!temporaryIdentities)
+        continue;
+      llvm::SmallVector<mlir::Attribute> refreshedIdentities;
+      refreshedIdentities.reserve(temporaryIdentities.size());
+      for (mlir::Attribute attribute : temporaryIdentities) {
+        auto identity = mlir::dyn_cast<mlir::DictionaryAttr>(attribute);
+        refreshedIdentities.push_back(
+            identity ? refreshDictionary(identity, {{"constructor_record_schema",
+                                                     "constructor_record_usr"}})
+                     : attribute);
+      }
+      operation->setAttr(name, builder.getArrayAttr(refreshedIdentities));
     }
-    operation->setAttr("ast_temporary_object_identities",
-                       builder.getArrayAttr(refreshedIdentities));
   });
   // A module map entry minted while its specialization was provisional and
   // never re-derived would publish a stale identity for the CIR record name.
