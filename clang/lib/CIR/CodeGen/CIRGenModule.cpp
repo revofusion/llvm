@@ -2494,6 +2494,7 @@ void CIRGenModule::applyReplacements() {
       if (op->hasAttr("ast_automatic_object_identity") ||
           op->hasAttr("ast_automatic_object_completion") ||
           op->hasAttr("ast_temporary_object_identities") ||
+          op->hasAttr("ast_temporary_construction_projections") ||
           op->hasAttr("ast_conditional_cleanup_identities") ||
           op->hasAttr("ast_constructor_call"))
         relevantUsers.insert(op);
@@ -2555,6 +2556,7 @@ void CIRGenModule::applyReplacements() {
              {"ast_automatic_object_identity",
               "ast_automatic_object_completion",
               "ast_temporary_object_identities",
+              "ast_temporary_construction_projections",
               "ast_conditional_cleanup_identities", "ast_constructor_call"}) {
           if (mlir::Attribute identity = newAttrs.get(name))
             normalized.set(name,

@@ -225,8 +225,41 @@ public:
     // independently of the receiver's address-operation shape.
     mlir::DictionaryAttr identity = cgf.setCXXBindTemporaryObjectIdentity(
         e, e->getTemporary(), dest.getAddress());
+    mlir::DictionaryAttr objectIdentity;
+    if (identity) {
+      mlir::NamedAttrList tuple;
+      for (llvm::StringRef name :
+           {"owner", "instance_token", "declaration_ordinal"}) {
+        mlir::Attribute value = identity.get(name);
+        assert(value && "temporary construction lost its producer-owned tuple");
+        tuple.set(name, value);
+      }
+      objectIdentity = tuple.getDictionary(cgf.getBuilder().getContext());
+      mlir::Operation *projection =
+          dest.getAddress().getPointer().getDefiningOp();
+      if (!projection) {
+        cgf.cgm.errorNYI(e->getSourceRange(),
+                        "temporary construction projection has no operation");
+        return;
+      }
+      mlir::Attribute old = projection->getAttr(
+          "ast_temporary_construction_projections");
+      if (old && !mlir::isa<mlir::ArrayAttr>(old)) {
+        cgf.cgm.errorNYI(
+            e->getSourceRange(),
+            "temporary construction projection has malformed identity");
+        return;
+      }
+      llvm::SmallVector<mlir::Attribute> projections;
+      if (auto existing = mlir::dyn_cast_or_null<mlir::ArrayAttr>(old))
+        projections.append(existing.begin(), existing.end());
+      if (!llvm::is_contained(projections, objectIdentity))
+        projections.push_back(objectIdentity);
+      projection->setAttr("ast_temporary_construction_projections",
+                          cgf.getBuilder().getArrayAttr(projections));
+    }
     llvm::SaveAndRestore<mlir::DictionaryAttr> constructionIdentity(
-        cgf.activeTemporaryConstructionIdentity, identity);
+        cgf.activeTemporaryConstructionIdentity, objectIdentity);
     llvm::SaveAndRestore<mlir::Value> constructionAddress(
         cgf.activeTemporaryConstructionAddress, dest.getAddress().getPointer());
 

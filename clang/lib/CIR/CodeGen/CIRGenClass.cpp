@@ -1871,16 +1871,8 @@ void CIRGenFunction::emitCXXConstructorCall(
       activeTemporaryConstructionAddress &&
       stripAddressCasts(activeTemporaryConstructionAddress) ==
           stripAddressCasts(thisAddr.getPointer())) {
-    mlir::NamedAttrList objectIdentity;
-    for (llvm::StringRef name :
-         {"owner", "instance_token", "declaration_ordinal"}) {
-      mlir::Attribute value = activeTemporaryConstructionIdentity.get(name);
-      assert(value && "temporary construction lost its producer-owned tuple");
-      objectIdentity.set(name, value);
-    }
-    constructorIdentity.set(
-        "constructed_object_identity",
-        objectIdentity.getDictionary(&getMLIRContext()));
+    constructorIdentity.set("constructed_object_identity",
+                            activeTemporaryConstructionIdentity);
   }
   c->setAttr("ast_constructor_call",
              constructorIdentity.getDictionary(&getMLIRContext()));
