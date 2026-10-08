@@ -31,6 +31,7 @@
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtOpenMP.h"
+#include "clang/AST/TypeLoc.h"
 #include "clang/Basic/DiagnosticFrontend.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/CIR/Dialect/IR/CIRAttrs.h"
@@ -242,9 +243,24 @@ templatePatternIdentity(CIRGenModule &cgm, const FunctionDecl *pattern) {
         append(std::to_string(value->getDepth()));
         append(std::to_string(value->getIndex()));
         append(value->isParameterPack() ? "pack" : "single");
-        ODRHash typeHash;
-        typeHash.AddQualType(value->getType().getCanonicalType());
-        append(std::to_string(typeHash.CalculateHash()));
+        // Canonical dependent QualType ODR hashes are not preserved by Clang's
+        // PCH reader. Bind the compiler-owned written type instead: source
+        // locations include macro ancestry and authenticate whole file bytes.
+        // This source-owner component alone is weaker than a canonical type
+        // digest. Callable uniqueness also requires exact linkage/mangling,
+        // specialization USR and template-argument hash comparisons.
+        const TypeSourceInfo *typeSource = value->getTypeSourceInfo();
+        if (!typeSource)
+          return false;
+        append("source-type");
+        const TypeLoc typeLocation = typeSource->getTypeLoc();
+        for (SourceLocation location :
+             {typeLocation.getBeginLoc(), typeLocation.getEndLoc()}) {
+          const auto identity = sourceIdentity(location, false, sourceIdentity);
+          if (!identity)
+            return false;
+          append(*identity);
+        }
       } else if (const auto *nested = dyn_cast<TemplateTemplateParmDecl>(parameter)) {
         append("template");
         append(std::to_string(nested->getDepth()));
@@ -310,7 +326,7 @@ templatePatternIdentity(CIRGenModule &cgm, const FunctionDecl *pattern) {
   } else {
     append("0");
   }
-  return "template-pattern:v2:" + hash(payload);
+  return "template-pattern:v3:" + hash(payload);
 }
 
 static std::optional<std::string>
