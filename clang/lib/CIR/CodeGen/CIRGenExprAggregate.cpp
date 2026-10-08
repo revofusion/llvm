@@ -21,6 +21,7 @@
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/StmtVisitor.h"
 #include "llvm/IR/Value.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <cstdint>
 
 using namespace clang;
@@ -219,21 +220,15 @@ public:
     // whether it was externally destructed.
     bool wasExternallyDestructed = dest.isExternallyDestructed();
     ensureDest(cgf.getLoc(e->getSourceRange()), e->getType());
-    // A materialized whole-object result still owns its cleanup identity when
-    // its caller schedules destruction. An externally destructed record
-    // member or base is destroyed by its containing object, unlike an array
-    // element whose cleanup is independently emitted by the array destroyer.
-    mlir::Value storage = dest.getAddress().getPointer();
-    while (auto cast = storage.getDefiningOp<cir::CastOp>()) {
-      if (!cast.isAllocaPreservingCast())
-        break;
-      storage = cast.getSrc();
-    }
-    if (!wasExternallyDestructed ||
-        !mlir::isa_and_nonnull<cir::GetMemberOp, cir::BaseClassAddrOp>(
-            storage.getDefiningOp()))
-      cgf.setCXXBindTemporaryObjectIdentity(e, e->getTemporary(),
-                                            dest.getAddress());
+    // Even an externally destructed member can need an EH cleanup before its
+    // containing object finishes construction. Retain its exact object tuple
+    // independently of the receiver's address-operation shape.
+    mlir::DictionaryAttr identity = cgf.setCXXBindTemporaryObjectIdentity(
+        e, e->getTemporary(), dest.getAddress());
+    llvm::SaveAndRestore<mlir::DictionaryAttr> constructionIdentity(
+        cgf.activeTemporaryConstructionIdentity, identity);
+    llvm::SaveAndRestore<mlir::Value> constructionAddress(
+        cgf.activeTemporaryConstructionAddress, dest.getAddress().getPointer());
 
     // We're going to push a destructor if there isn't already one.
     dest.setExternallyDestructed();

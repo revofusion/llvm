@@ -573,6 +573,11 @@ public:
   unsigned counterMaterializedTemporaryIdentity = 0;
   unsigned counterCXXTemporaryObjectIdentity = 0;
   unsigned counterAggregateConditionalDestinationIdentity = 0;
+  // The exact bind-temporary object whose initialization is being emitted.
+  // Nested argument temporaries replace this scope and restore it afterwards.
+  // The pointer is the projected object address, not merely its backing alloca.
+  mlir::DictionaryAttr activeTemporaryConstructionIdentity;
+  mlir::Value activeTemporaryConstructionAddress;
   // Bind-temporary declaration ordinals use semantic AST preorder, independent
   // of codegen evaluation order. Materialized call-result identities retain a
   // separate domain and cannot consume a bind-temporary ordinal.

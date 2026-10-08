@@ -1857,6 +1857,31 @@ void CIRGenFunction::emitCXXConstructorCall(
       builder.getStringAttr(
           cgm.getMangledName(GlobalDecl(d, Ctor_Complete))));
   constructorIdentity.set("variant", builder.getStringAttr(variant));
+  // Bind only to the active initialization of this exact projected address.
+  // A nested member construction must not inherit its aggregate's identity.
+  auto stripAddressCasts = [](mlir::Value value) {
+    while (auto cast = value.getDefiningOp<cir::CastOp>()) {
+      if (!cast.isAllocaPreservingCast())
+        break;
+      value = cast.getSrc();
+    }
+    return value;
+  };
+  if (activeTemporaryConstructionIdentity &&
+      activeTemporaryConstructionAddress &&
+      stripAddressCasts(activeTemporaryConstructionAddress) ==
+          stripAddressCasts(thisAddr.getPointer())) {
+    mlir::NamedAttrList objectIdentity;
+    for (llvm::StringRef name :
+         {"owner", "instance_token", "declaration_ordinal"}) {
+      mlir::Attribute value = activeTemporaryConstructionIdentity.get(name);
+      assert(value && "temporary construction lost its producer-owned tuple");
+      objectIdentity.set(name, value);
+    }
+    constructorIdentity.set(
+        "constructed_object_identity",
+        objectIdentity.getDictionary(&getMLIRContext()));
+  }
   c->setAttr("ast_constructor_call",
              constructorIdentity.getDictionary(&getMLIRContext()));
 
