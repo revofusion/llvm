@@ -1272,10 +1272,15 @@ void CIRGenFunction::pushDestroy(CleanupKind cleanupKind, Address addr,
 
   llvm::SmallVector<mlir::Attribute> updated;
   llvm::SmallVector<mlir::Attribute> activated;
-  mlir::DictionaryAttr registeredIdentity = temporaryIdentity;
   for (mlir::Attribute attribute : identities) {
     auto identity = mlir::cast<mlir::DictionaryAttr>(attribute);
-    const bool selected = !temporaryIdentity || identity == temporaryIdentity;
+    // An unbound aggregate registration owns only its materialized root.
+    // Projected members share storage, but their destruction belongs to the
+    // enclosing object (or to their separate EH cleanup), not this activation.
+    const bool selected =
+        temporaryIdentity ? identity == temporaryIdentity
+                          : identity.getAs<mlir::StringAttr>("instance_token") ==
+                                token;
     auto kind = identity.getAs<mlir::StringAttr>("constructor_kind");
     const bool aggregateInitialization =
         kind && kind.getValue() == "implicit_aggregate_initialization" &&
@@ -1289,8 +1294,6 @@ void CIRGenFunction::pushDestroy(CleanupKind cleanupKind, Address addr,
                  builder.getBoolAttr(true));
       identity = fields.getDictionary(&getMLIRContext());
       activated.push_back(identity);
-      if (temporaryIdentity)
-        registeredIdentity = identity;
     }
     updated.push_back(identity);
   }
@@ -1299,9 +1302,7 @@ void CIRGenFunction::pushDestroy(CleanupKind cleanupKind, Address addr,
   mlir::ArrayAttr updatedIdentities = builder.getArrayAttr(updated);
   alloca.setAstTemporaryObjectIdentitiesAttr(updatedIdentities);
   if (pending)
-    pending->conditionalIdentities =
-        temporaryIdentity ? builder.getArrayAttr({registeredIdentity})
-                          : updatedIdentities;
+    pending->conditionalIdentities = builder.getArrayAttr(activated);
 
   mlir::Operation *activation;
   if (pending) {

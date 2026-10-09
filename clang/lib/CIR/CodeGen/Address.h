@@ -152,13 +152,14 @@ public:
   ///
   /// Addresses may refer to an alloca through an address space cast, for
   /// example when a target stack address space is cast to the language-visible
-  /// address space. Peel those casts so callers that need to annotate the
-  /// original alloca can still find it.
+  /// address space, or through array decay and subobject projections. Peel
+  /// those views to find physical storage without merging their object tuples.
   cir::AllocaOp getUnderlyingAllocaOp() const {
     mlir::Value ptr = getPointer();
     while (mlir::Operation *definingOp = ptr.getDefiningOp()) {
       if (auto castOp = mlir::dyn_cast<cir::CastOp>(definingOp)) {
-        if (!castOp.isAllocaPreservingCast())
+        if (!castOp.isAllocaPreservingCast() &&
+            castOp.getKind() != cir::CastKind::array_to_ptrdecay)
           break;
         ptr = castOp.getSrc();
         continue;
