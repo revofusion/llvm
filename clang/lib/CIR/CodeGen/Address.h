@@ -150,16 +150,17 @@ public:
 
   /// Return the underlying alloca for this address, if any.
   ///
-  /// Addresses may refer to an alloca through an address space cast, for
-  /// example when a target stack address space is cast to the language-visible
-  /// address space, or through array decay and subobject projections. Peel
-  /// those views to find physical storage without merging their object tuples.
-  cir::AllocaOp getUnderlyingAllocaOp() const {
+  /// Addresses may refer to an alloca through address space casts and
+  /// subobject projections. Array decay is opt-in: a temporary array's elements
+  /// have independent cleanup registrations, while return/automatic storage
+  /// ownership must be resolved to the backing allocation.
+  cir::AllocaOp getUnderlyingAllocaOp(bool includeArrayDecay = false) const {
     mlir::Value ptr = getPointer();
     while (mlir::Operation *definingOp = ptr.getDefiningOp()) {
       if (auto castOp = mlir::dyn_cast<cir::CastOp>(definingOp)) {
         if (!castOp.isAllocaPreservingCast() &&
-            castOp.getKind() != cir::CastKind::array_to_ptrdecay)
+            (!includeArrayDecay ||
+             castOp.getKind() != cir::CastKind::array_to_ptrdecay))
           break;
         ptr = castOp.getSrc();
         continue;

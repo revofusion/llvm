@@ -390,7 +390,58 @@ mlir::DictionaryAttr CIRGenFunction::setCXXBindTemporaryObjectIdentity(
     Address address) {
   assert(binding && temporary &&
          "temporary cleanup identity requires its exact AST owner");
-  cir::AllocaOp alloca = address.getUnderlyingAllocaOp();
+  // An indexed array element is owned by the array's lifetime, not by a
+  // scalar temporary cleanup. Its receiver already carries the producer's
+  // exact (index, extent) identity; do not mint a competing scalar tuple.
+  mlir::Value indexedReceiver = address.getPointer();
+  while (mlir::Operation *definer = indexedReceiver.getDefiningOp()) {
+    if (definer->hasAttr("ast_array_element_init"))
+      return {};
+    auto cast = mlir::dyn_cast<cir::CastOp>(definer);
+    if (!cast || !cast.isAllocaPreservingCast())
+      break;
+    indexedReceiver = cast.getSrc();
+  }
+  const Expr *subExpr = binding->getSubExpr()->IgnoreParenImpCasts();
+  while (const auto *cast = dyn_cast<CXXFunctionalCastExpr>(subExpr)) {
+    const bool sameType = getContext().hasSameUnqualifiedType(
+        cast->getType(), cast->getSubExpr()->getType());
+    if (cast->getCastKind() != CK_NoOp &&
+        cast->getCastKind() != CK_ConstructorConversion &&
+        (cast->getCastKind() != CK_UserDefinedConversion || !sameType))
+      break;
+    subExpr = cast->getSubExpr()->IgnoreParenImpCasts();
+  }
+  cir::AllocaOp backingAlloca =
+      address.getUnderlyingAllocaOp(/*includeArrayDecay=*/true);
+  const bool hasConstructor = isa<CXXConstructExpr>(subExpr);
+  cir::AllocaOp alloca = backingAlloca;
+  // Constructor tuples authenticate the receiver against its backing storage.
+  // A projected call result or aggregate is destroyed by its containing object;
+  // keep its producer dictionary on the projection instead of inventing a
+  // second normal cleanup lifetime on the enclosing alloca.
+  if (!hasConstructor) {
+    mlir::Value projection = address.getPointer();
+    while (mlir::Operation *definer = projection.getDefiningOp()) {
+      if (auto cast = mlir::dyn_cast<cir::CastOp>(definer)) {
+        if (!cast.isAllocaPreservingCast() &&
+            cast.getKind() != cir::CastKind::array_to_ptrdecay)
+          break;
+        projection = cast.getSrc();
+        continue;
+      }
+      if (mlir::isa<cir::GetMemberOp, cir::BaseClassAddrOp,
+                    cir::DerivedClassAddrOp>(definer)) {
+        alloca = {};
+        break;
+      }
+      if (mlir::isa<cir::PtrStrideOp>(definer)) {
+        projection = definer->getOperand(0);
+        continue;
+      }
+      break;
+    }
+  }
   mlir::Operation *identityOwner =
       alloca ? alloca.getOperation() : address.getDefiningOp();
   if (!identityOwner) {
@@ -403,8 +454,8 @@ mlir::DictionaryAttr CIRGenFunction::setCXXBindTemporaryObjectIdentity(
   // not a local cleanup owner, so it must not carry temporary-cleanup
   // identity. NRVO declarations still carry their separate automatic-object
   // identity on this storage.
-  if (returnValue.isValid() && alloca &&
-      alloca == returnValue.getUnderlyingAllocaOp())
+  if (returnValue.isValid() && backingAlloca &&
+      backingAlloca == returnValue.getUnderlyingAllocaOp())
     return {};
 
   // Structured-op region builders run before the enclosing operation is
@@ -507,16 +558,6 @@ mlir::DictionaryAttr CIRGenFunction::setCXXBindTemporaryObjectIdentity(
   }
   identity.set("destructor_usr", builder.getStringAttr(destructorUSR));
   bool requiresObservedConstructorCall = false;
-  const Expr *subExpr = binding->getSubExpr()->IgnoreParenImpCasts();
-  while (const auto *cast = dyn_cast<CXXFunctionalCastExpr>(subExpr)) {
-    const bool sameType = getContext().hasSameUnqualifiedType(
-        cast->getType(), cast->getSubExpr()->getType());
-    if (cast->getCastKind() != CK_NoOp &&
-        cast->getCastKind() != CK_ConstructorConversion &&
-        (cast->getCastKind() != CK_UserDefinedConversion || !sameType))
-      break;
-    subExpr = cast->getSubExpr()->IgnoreParenImpCasts();
-  }
   const CXXConstructorDecl *constructor = nullptr;
   if (const auto *construct = dyn_cast<CXXConstructExpr>(subExpr)) {
     constructor = construct->getConstructor();

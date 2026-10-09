@@ -654,10 +654,12 @@ def CIR_AllocaOp : CIR_Op<"alloca", [
     is repeated in `cir.ast_temporary_cleanup_activation` on the newly created
     cleanup scope, or on the true active-flag store for a deferred conditional
     cleanup. This registration follows successful initialization; allocation
-    alone is not activation. It selects only that exact binding, never every
-    identity on shared storage. Externally destructed projected members retain
-    their exact construction/EH tuples but do not acquire an independent normal
-    cleanup activation from their containing object's registration.
+    alone is not activation. It selects the complete materialized result's exact
+    value alternatives, never every identity on shared storage. Array elements
+    complete independently through their producing stores or constructor calls.
+    Externally destructed projected members retain their exact construction/EH
+    tuples but do not acquire an independent normal cleanup activation from
+    their containing object's registration.
     When that binding is constructed directly into an automatic object's
     storage, CIRGen records the destination's exact canonical VarDecl USR and
     FunctionDecl preorder as `transferred_to_automatic_decl_usr` and

@@ -1248,6 +1248,11 @@ void CIRGenFunction::pushDestroy(CleanupKind cleanupKind, Address addr,
   if (pending && temporaryIdentity)
     pending->conditionalIdentities = builder.getArrayAttr({temporaryIdentity});
 
+  // Array registration destroys independently initialized elements. It is
+  // never evidence that one aggregate/call-result binding constructed them all.
+  if (getContext().getAsArrayType(type))
+    return;
+
   // Registration follows successful initialization. Preserve its exact binding,
   // rather than reading every identity from potentially reused storage later.
   mlir::Value pointer = addr.getPointer();
@@ -1274,21 +1279,23 @@ void CIRGenFunction::pushDestroy(CleanupKind cleanupKind, Address addr,
   llvm::SmallVector<mlir::Attribute> activated;
   for (mlir::Attribute attribute : identities) {
     auto identity = mlir::cast<mlir::DictionaryAttr>(attribute);
-    // An unbound aggregate registration owns only its materialized root.
-    // Projected members share storage, but their destruction belongs to the
-    // enclosing object (or to their separate EH cleanup), not this activation.
-    const bool selected =
-        temporaryIdentity ? identity == temporaryIdentity
-                          : identity.getAs<mlir::StringAttr>("instance_token") ==
-                                token;
+    // An unbound registration owns all value alternatives of the materialized
+    // root. Member call results remain on their projections; constructor/EH
+    // member tuples are not aggregate/call-result activation candidates.
+    const bool selected = !temporaryIdentity || identity == temporaryIdentity;
     auto kind = identity.getAs<mlir::StringAttr>("constructor_kind");
     const bool aggregateInitialization =
         kind && kind.getValue() == "implicit_aggregate_initialization" &&
         (temporaryIdentity ||
          identity.getAs<mlir::StringAttr>("instance_token") == token);
+    // An unconditional call-result store completes its exact lifetime on each
+    // producing path. Only deferred conditional guards need a separate
+    // activation; otherwise distinct branch producers cannot be treated as a
+    // single post-join observation.
     if (selected &&
         (aggregateInitialization ||
-         identity.getAs<mlir::StringAttr>("construction_producer_symbol"))) {
+         (pending &&
+          identity.getAs<mlir::StringAttr>("construction_producer_symbol")))) {
       mlir::NamedAttrList fields(identity);
       fields.set("requires_observed_cleanup_activation",
                  builder.getBoolAttr(true));
