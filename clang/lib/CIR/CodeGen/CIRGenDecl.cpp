@@ -649,6 +649,7 @@ Address CIRGenModule::createUnnamedGlobalFrom(const VarDecl &d,
     cir::GlobalOp gv = builder.createVersionedGlobal(
         getModule(), getLoc(d.getLocation()), name, ty, isConstant,
         cir::GlobalLinkageKind::PrivateLinkage);
+    setGlobalVarDeclIdentity(gv, &d, "initializer_copy");
     insertGlobalSymbol(gv);
     // TODO(cir): infer visibility from linkage in global op builder.
     gv.setVisibility(getMLIRVisibilityFromCIRLinkage(
@@ -781,6 +782,12 @@ void CIRGenFunction::emitStaticVarDecl(const VarDecl &d,
   // If this value has an initializer, emit it.
   if (d.getInit())
     var = addInitializerToStaticVarDecl(d, var, getAddrOp);
+
+  // Guarded initialization/destruction is function-local, not a global
+  // lifecycle helper. Do not advertise it as static, unguarded storage.
+  cgm.setGlobalVarDeclLifecycle(var, &d,
+                               getAddrOp.getStaticLocal() ? "unavailable"
+                                                         : "static");
 
   var.setAlignment(alignment.getAsAlign().value());
 

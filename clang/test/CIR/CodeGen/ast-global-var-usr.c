@@ -12,10 +12,17 @@ int second(void) { static int cell = 3; return cell; }
 // COMMON-DAG: cir.global {{.*}}@file_alias {{.*}}ast_decl_usr = "c:@file_alias"
 // C-DAG: cir.global {{.*}}@first.cell {{.*}}ast_decl_usr = "c:ast-global-var-usr.c@{{[0-9]+}}@F@first@cell"
 // C-DAG: cir.global {{.*}}@second.cell {{.*}}ast_decl_usr = "c:ast-global-var-usr.c@{{[0-9]+}}@F@second@cell"
-// CXX-DAG: cir.global {{.*}}@_ZZ5firstvE4cell {{.*}}ast_decl_usr = "c:ast-global-var-usr.c@{{[0-9]+}}@F@first#@cell"
-// CXX-DAG: cir.global {{.*}}@_ZZ6secondvE4cell {{.*}}ast_decl_usr = "c:ast-global-var-usr.c@{{[0-9]+}}@F@second#@cell"
+// CXX-DAG: cir.global {{.*}}@_ZZ5firstvE4cell {{.*}}ast_decl_usr = "[[FIRST_USR:c:ast-global-var-usr.c@[0-9]+@F@first#@cell]]"{{.*}}ast_global_initializer_kind = "static"{{.*}}declaration_usr = "[[FIRST_USR]]"
+// CXX-DAG: cir.global {{.*}}@_ZZ6secondvE4cell {{.*}}ast_decl_usr = "[[SECOND_USR:c:ast-global-var-usr.c@[0-9]+@F@second#@cell]]"{{.*}}ast_global_initializer_kind = "static"{{.*}}declaration_usr = "[[SECOND_USR]]"
 
 #ifdef __cplusplus
+struct Pair { int value; };
+int spill() {
+  constexpr Pair item{7};
+  auto lambda = [] { return item.value; };
+  return lambda();
+}
+// CXX-DAG: cir.global {{.*}}@__const._Z5spillv.item {{.*}}ast_decl_usr = "c:ast-global-var-usr.c@{{[0-9]+}}@F@spill#@item"{{.*}}ast_global_storage_kind = "initializer_copy"
 struct Owner { static int cell; };
 int Owner::cell = 4;
 template <typename T> int templated() { static int cell = 5; return cell; }

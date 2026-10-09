@@ -1550,7 +1550,8 @@ void CIRGenModule::replaceGlobal(cir::GlobalOp oldGV, cir::GlobalOp newGV) {
 }
 
 void CIRGenModule::setGlobalVarDeclIdentity(cir::GlobalOp global,
-                                          const VarDecl *decl) {
+                                          const VarDecl *decl,
+                                          llvm::StringRef storageKind) {
   if (!decl)
     return;
   llvm::SmallString<256> usr;
@@ -1561,6 +1562,39 @@ void CIRGenModule::setGlobalVarDeclIdentity(cir::GlobalOp global,
     return;
   }
   global->setAttr("ast_decl_usr", builder.getStringAttr(usr));
+  global->setAttr("ast_global_storage_kind", builder.getStringAttr(storageKind));
+}
+
+void CIRGenModule::setGlobalVarDeclLifecycle(cir::GlobalOp gv,
+                                           const VarDecl *vd,
+                                           llvm::StringRef initializerKind) {
+  if (!getLangOpts().CPlusPlus)
+    return;
+  gv->setAttr("ast_global_initializer_kind",
+              builder.getStringAttr(initializerKind));
+  const auto declarationUSR =
+      gv->getAttrOfType<mlir::StringAttr>("ast_decl_usr");
+  if (!declarationUSR) {
+    gv->removeAttr("ast_global_lifecycle_identity");
+    return;
+  }
+  uint64_t priority = cir::GlobalCtorAttr::getDefaultPriority();
+  if (const auto *initPriority = vd->getAttr<InitPriorityAttr>())
+    priority = initPriority->getPriority();
+  if (auto existing = gv->getAttrOfType<mlir::DictionaryAttr>(
+          "ast_global_lifecycle_identity")) {
+    const auto existingUSR = existing.getAs<mlir::StringAttr>("declaration_usr");
+    const auto existingPriority = existing.getAs<mlir::IntegerAttr>("priority");
+    if (!existingUSR || !existingPriority || existingUSR != declarationUSR ||
+        existingPriority.getInt() != static_cast<int64_t>(priority))
+      gv->removeAttr("ast_global_lifecycle_identity");
+  } else {
+    mlir::NamedAttrList identity;
+    identity.set("declaration_usr", declarationUSR);
+    identity.set("priority", builder.getI64IntegerAttr(priority));
+    gv->setAttr("ast_global_lifecycle_identity",
+                identity.getDictionary(&getMLIRContext()));
+  }
 }
 
 /// If the specified mangled name is not in the module,
@@ -1994,41 +2028,9 @@ void CIRGenModule::emitGlobalVarDefinition(const clang::VarDecl *vd,
   // Record the lifecycle owner before deciding whether an init function is
   // needed. Early-folded C++ initializers have no ctor region, but retain the
   // same declaration and priority facts as dynamically emitted initializers.
-  if (getLangOpts().CPlusPlus) {
-    gv->setAttr("ast_global_initializer_kind",
-                builder.getStringAttr(hasStaticInitializer ? "static"
-                                      : needsGlobalCtor    ? "dynamic"
-                                                           : "unavailable"));
-    const VarDecl *canonicalDecl = vd->getCanonicalDecl();
-    llvm::SmallString<256> declarationUSR;
-    if (!canonicalDecl ||
-        clang::index::generateUSRForDecl(canonicalDecl, declarationUSR)) {
-      gv->removeAttr("ast_global_lifecycle_identity");
-    } else {
-      uint64_t priority = cir::GlobalCtorAttr::getDefaultPriority();
-      if (const auto *initPriority = vd->getAttr<InitPriorityAttr>())
-        priority = initPriority->getPriority();
-
-      if (mlir::DictionaryAttr existing =
-              gv->getAttrOfType<mlir::DictionaryAttr>(
-                  "ast_global_lifecycle_identity")) {
-        mlir::StringAttr existingUSR =
-            existing.getAs<mlir::StringAttr>("declaration_usr");
-        mlir::IntegerAttr existingPriority =
-            existing.getAs<mlir::IntegerAttr>("priority");
-        if (!existingUSR || !existingPriority ||
-            existingUSR.getValue() != declarationUSR ||
-            existingPriority.getInt() != static_cast<int64_t>(priority))
-          gv->removeAttr("ast_global_lifecycle_identity");
-      } else {
-        mlir::NamedAttrList identity;
-        identity.set("declaration_usr", builder.getStringAttr(declarationUSR));
-        identity.set("priority", builder.getI64IntegerAttr(priority));
-        gv->setAttr("ast_global_lifecycle_identity",
-                    identity.getDictionary(&getMLIRContext()));
-      }
-    }
-  }
+  setGlobalVarDeclLifecycle(gv, vd, hasStaticInitializer ? "static"
+                                  : needsGlobalCtor    ? "dynamic"
+                                                       : "unavailable");
 
   assert(!cir::MissingFeatures::maybeHandleStaticInExternC());
 
