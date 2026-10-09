@@ -582,6 +582,9 @@ public:
                  mlir::ptr::MemorySpaceAttrInterface addrSpace = {},
                  mlir::Operation *insertPoint = nullptr);
 
+  /// Bind source variable storage to Clang's canonical declaration identity.
+  void setGlobalVarDeclIdentity(cir::GlobalOp global, const VarDecl *decl);
+
   /// Add a global constructor or destructor to the module.
   /// The priority is optional, if not specified, the default priority is used.
   void addGlobalCtor(cir::FuncOp ctor,

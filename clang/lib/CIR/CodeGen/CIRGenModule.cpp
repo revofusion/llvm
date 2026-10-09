@@ -1549,6 +1549,20 @@ void CIRGenModule::replaceGlobal(cir::GlobalOp oldGV, cir::GlobalOp newGV) {
   oldGV.erase();
 }
 
+void CIRGenModule::setGlobalVarDeclIdentity(cir::GlobalOp global,
+                                          const VarDecl *decl) {
+  if (!decl)
+    return;
+  llvm::SmallString<256> usr;
+  if (clang::index::generateUSRForDecl(decl->getCanonicalDecl(), usr) ||
+      usr.empty()) {
+    errorNYI(decl->getSourceRange(),
+             "global variable has no exact canonical declaration USR");
+    return;
+  }
+  global->setAttr("ast_decl_usr", builder.getStringAttr(usr));
+}
+
 /// If the specified mangled name is not in the module,
 /// create and return an mlir GlobalOp with the specified type (TODO(cir):
 /// address space).
@@ -1575,6 +1589,7 @@ CIRGenModule::getOrCreateCIRGlobal(StringRef mangledName, mlir::Type ty,
       errorNYI(d->getSourceRange(),
                "getOrCreateCIRGlobal: global with non-GlobalOp type");
     entry = cast<cir::GlobalOp>(v);
+    setGlobalVarDeclIdentity(entry, d);
   }
 
   if (entry) {
@@ -1633,6 +1648,7 @@ CIRGenModule::getOrCreateCIRGlobal(StringRef mangledName, mlir::Type ty,
   // mark it as such.
   cir::GlobalOp gv = createGlobalOp(loc, mangledName, ty, isConstant, declCIRAS,
                                     /*insertPoint=*/entry.getOperation());
+  setGlobalVarDeclIdentity(gv, d);
   setObjectArrayAllocationMetadata(gv.getOperation(), d->getType());
 
   // If we already created a global with the same mangled name (but different
@@ -8307,6 +8323,9 @@ void CIRGenModule::emitAliasDefinition(GlobalDecl gd) {
                            .getOperation())
                  : mlir::cast<cir::CIRGlobalValueInterface>(
                        createGlobalOp(loc, mangledName, declTy).getOperation());
+  if (!isFunction)
+    setGlobalVarDeclIdentity(cast<cir::GlobalOp>(alias.getOperation()),
+                             cast<VarDecl>(d));
   alias.setAliasee(aa->getAliasee());
   alias.setLinkage(linkage);
   mlir::SymbolTable::setSymbolVisibility(alias, visibility);
