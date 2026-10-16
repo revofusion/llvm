@@ -481,6 +481,43 @@ bool needsLayoutSourceDiscriminator(const RecordDecl *record) {
           !record->isExternallyVisible());
 }
 
+struct UnnamedTagCollector : DynamicRecursiveASTVisitor {
+  llvm::SmallVector<const TagDecl *, 16> Tags;
+  llvm::SmallPtrSet<const TagDecl *, 16> Seen;
+
+  void add(const TagDecl *TD) {
+    if (!TD)
+      return;
+    TD = cast<TagDecl>(TD->getCanonicalDecl());
+    if (TD->getIdentifier() || TD->getTypedefNameForAnonDecl())
+      return;
+    if (Seen.insert(TD).second)
+      Tags.push_back(TD);
+  }
+  bool VisitLambdaExpr(LambdaExpr *E) override {
+    add(E->getLambdaClass());
+    return true;
+  }
+  bool VisitTagDecl(TagDecl *TD) override {
+    const auto *Record = dyn_cast<CXXRecordDecl>(TD);
+    if (!Record || !Record->isLambda())
+      add(TD);
+    return true;
+  }
+  bool TraverseCXXDefaultArgExpr(CXXDefaultArgExpr *E) override {
+    if (E && E->hasRewrittenInit())
+      TraverseStmt(E->getExpr());
+    return true;
+  }
+  std::optional<unsigned> ordinal(const RecordDecl *record) const {
+    const auto *canonical = cast<TagDecl>(record->getCanonicalDecl());
+    for (unsigned index = 0; index < Tags.size(); ++index)
+      if (Tags[index] == canonical)
+        return index;
+    return std::nullopt;
+  }
+};
+
 // Lexical ordinal of a function-local unnamed tag among every unnamed tag the
 // owning function's definition spells, in traversal order. Rewritten default
 // argument initializers are traversed explicitly: they materialize fresh
@@ -493,35 +530,7 @@ functionLocalUnnamedTagOrdinal(const FunctionDecl *function,
   if (!definition)
     definition = function;
 
-  struct Collector : DynamicRecursiveASTVisitor {
-    llvm::SmallVector<const TagDecl *, 16> Tags;
-    llvm::SmallPtrSet<const TagDecl *, 16> Seen;
-    void add(const TagDecl *TD) {
-      if (!TD)
-        return;
-      TD = cast<TagDecl>(TD->getCanonicalDecl());
-      if (TD->getIdentifier() || TD->getTypedefNameForAnonDecl())
-        return;
-      if (Seen.insert(TD).second)
-        Tags.push_back(TD);
-    }
-    bool VisitLambdaExpr(LambdaExpr *E) override {
-      add(E->getLambdaClass());
-      return true;
-    }
-    bool VisitTagDecl(TagDecl *TD) override {
-      const auto *Record = dyn_cast<CXXRecordDecl>(TD);
-      if (!Record || !Record->isLambda())
-        add(TD);
-      return true;
-    }
-    bool TraverseCXXDefaultArgExpr(CXXDefaultArgExpr *E) override {
-      if (E && E->hasRewrittenInit())
-        TraverseStmt(E->getExpr());
-      return true;
-    }
-  };
-  Collector collector;
+  UnnamedTagCollector collector;
   for (const ParmVarDecl *param : definition->parameters())
     if (param->hasDefaultArg() && !param->hasUnparsedDefaultArg() &&
         !param->hasUninstantiatedDefaultArg())
@@ -534,11 +543,36 @@ functionLocalUnnamedTagOrdinal(const FunctionDecl *function,
   if (Stmt *body = definition->getBody())
     collector.TraverseStmt(body);
 
-  const auto *canonical = cast<TagDecl>(record->getCanonicalDecl());
-  for (unsigned index = 0; index < collector.Tags.size(); ++index)
-    if (collector.Tags[index] == canonical)
-      return index;
-  return std::nullopt;
+  return collector.ordinal(record);
+}
+
+std::optional<std::string>
+namespaceInitializerOwnerDiscriminator(const RecordDecl *record) {
+  const VarDecl *owner = nullptr;
+  unsigned ownerOrdinal = 0;
+  for (const Decl *decl : record->getLexicalDeclContext()->decls()) {
+    const auto *variable = dyn_cast<VarDecl>(decl);
+    if (!variable || !variable->hasInit() ||
+        variable->getDescribedVarTemplate() ||
+        isa<VarTemplateSpecializationDecl>(variable))
+      continue;
+    UnnamedTagCollector collector;
+    collector.TraverseStmt(const_cast<Expr *>(variable->getInit()));
+    const std::optional<unsigned> ordinal = collector.ordinal(record);
+    if (!ordinal)
+      continue;
+    if (owner)
+      return std::nullopt;
+    owner = variable;
+    ownerOrdinal = *ordinal;
+  }
+  if (!owner)
+    return std::string();
+  llvm::SmallString<256> usr;
+  if (clang::index::generateUSRForDecl(owner, usr) || usr.empty())
+    return std::nullopt;
+  return sha256Hex({"record-namespace-initializer-owner-v1", usr, ":",
+                    std::to_string(ownerOrdinal)});
 }
 
 // True when any type the ABI must spell for this function is an unnamed
@@ -1046,6 +1080,16 @@ recordDeclIdentityImpl(CIRGenModule &cgm, const RecordDecl *decl,
                       sha256Hex({"record-function-local-owner-v2", anchor,
                                  ":", std::to_string(*ordinal)});
         }
+      }
+      if (!owningFunction &&
+          record->getLexicalDeclContext()->isFileContext()) {
+        // Namespace-scope initializer closures have no stored variable owner.
+        // Recover it by the same lexical walk used for function-local tags.
+        const auto owner = namespaceInitializerOwnerDiscriminator(record);
+        if (!owner)
+          identity.clear();
+        else if (!owner->empty())
+          identity += "#nsinit:" + *owner;
       }
     }
     if (!identity.empty() && record->getIdentifier()) {
