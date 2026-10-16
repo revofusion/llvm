@@ -355,7 +355,9 @@ private:
   llvm::DenseMap<const RecordDecl *, mlir::StringAttr> recordUSRCache;
   /// Dedicated mangler for exact record identities. Identity computation must
   /// never mint anonymous ids on the ABI mangler: that would renumber $_N
-  /// symbols behind the emitter's back in request order.
+  /// symbols behind the emitter's back in request order. Its anonymous ids are
+  /// always deterministic (AST order), independent of selected-root mode, so
+  /// the exporter's deterministic mangler recomputes every $_N it spells.
   std::unique_ptr<clang::MangleContext> identityMangleContext;
 
   llvm::DenseMap<const Expr *, mlir::Operation *>
@@ -384,8 +386,10 @@ public:
       exactRecordDeclByCIRType[type] = record;
   }
   clang::MangleContext &getIdentityMangleContext() {
-    if (!identityMangleContext)
+    if (!identityMangleContext) {
       identityMangleContext.reset(astContext.createMangleContext());
+      identityMangleContext->enableDeterministicAnonymousStructIds();
+    }
     return *identityMangleContext;
   }
   void prepareSelectedSourceRoots(const clang::DeclContext *context) {

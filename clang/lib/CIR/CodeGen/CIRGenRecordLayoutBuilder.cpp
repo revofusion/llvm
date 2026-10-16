@@ -568,9 +568,26 @@ namespaceInitializerOwnerDiscriminator(const RecordDecl *record) {
   }
   if (!owner)
     return std::string();
+  // A structured binding's DecompositionDecl has no name, so it has no Clang
+  // USR. Its binding names are source spellings that no other variable in the
+  // same lexical context may reuse, and they cannot alias a USR ("c:" prefix).
   llvm::SmallString<256> usr;
-  if (clang::index::generateUSRForDecl(owner, usr) || usr.empty())
+  if (const auto *decomposition = dyn_cast<DecompositionDecl>(owner)) {
+    usr = "decomposition:";
+    bool first = true;
+    for (const BindingDecl *binding : decomposition->bindings()) {
+      if (!binding->getIdentifier())
+        return std::nullopt;
+      if (!first)
+        usr += ",";
+      first = false;
+      usr += binding->getName();
+    }
+    if (first)
+      return std::nullopt;
+  } else if (clang::index::generateUSRForDecl(owner, usr) || usr.empty()) {
     return std::nullopt;
+  }
   return sha256Hex({"record-namespace-initializer-owner-v1", usr, ":",
                     std::to_string(ownerOrdinal)});
 }
@@ -1164,8 +1181,8 @@ recordDeclIdentityImpl(CIRGenModule &cgm, const RecordDecl *decl,
   std::string rttiName;
   llvm::raw_string_ostream rttiNameStream(rttiName);
   QualType canonicalType = cgm.getASTContext().getCanonicalTagType(cxxRecord);
-  cgm.getCXXABI().getMangleContext().mangleCXXRTTIName(canonicalType,
-                                                       rttiNameStream);
+  cgm.getIdentityMangleContext().mangleCXXRTTIName(canonicalType,
+                                                   rttiNameStream);
   rttiNameStream.flush();
   if (rttiName.empty())
     return std::nullopt;
