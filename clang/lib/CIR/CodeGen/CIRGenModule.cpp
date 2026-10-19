@@ -5225,7 +5225,9 @@ void CIRGenModule::loadSelectedDeclRoots() {
   llvm::StringRef expectedDigest = reference.take_front(64);
   llvm::StringRef artifactPath = reference.drop_front(65);
   llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> bufferOrErr =
-      llvm::MemoryBuffer::getFile(artifactPath, /*IsText=*/false);
+      llvm::MemoryBuffer::getFile(artifactPath, /*IsText=*/false,
+                                  /*RequiresNullTerminator=*/true,
+                                  /*IsVolatile=*/true);
   if (!bufferOrErr) {
     unsigned diagID = diags.getCustomDiagID(
         DiagnosticsEngine::Error,
