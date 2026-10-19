@@ -5205,15 +5205,44 @@ void CIRGenModule::loadSelectedDeclRoots() {
     return;
 
   selectedDeclRootMode = true;
+  // This option is a producer-control artifact reference, not a source input.
+  // Never resolve it through FileManager: a closed source VFS must not admit
+  // the output directory merely to make exporter-generated control data visible.
+  llvm::StringRef reference(codeGenOpts.ClangIRSelectedDeclsFile);
+  if (!reference.consume_front("sha256:") || reference.size() < 66 ||
+      reference[64] != ':' ||
+      !llvm::all_of(reference.take_front(64), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+      }) ||
+      !llvm::sys::path::is_absolute(reference.drop_front(65))) {
+    unsigned diagID = diags.getCustomDiagID(
+        DiagnosticsEngine::Error,
+        "CIR_CONTROL_ARTIFACT_IDENTITY_REQUIRED: selected declarations require "
+        "sha256:<64 lowercase hex>:<absolute artifact path>");
+    diags.Report(diagID);
+    return;
+  }
+  llvm::StringRef expectedDigest = reference.take_front(64);
+  llvm::StringRef artifactPath = reference.drop_front(65);
   llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> bufferOrErr =
-      astContext.getSourceManager().getFileManager().getBufferForFile(
-          codeGenOpts.ClangIRSelectedDeclsFile);
+      llvm::MemoryBuffer::getFile(artifactPath, /*IsText=*/false);
   if (!bufferOrErr) {
     unsigned diagID = diags.getCustomDiagID(
         DiagnosticsEngine::Error,
-        "failed to read -fclangir-emit-selected-decls file '%0': %1");
-    diags.Report(diagID) << codeGenOpts.ClangIRSelectedDeclsFile
+        "CIR_CONTROL_ARTIFACT_UNREADABLE: failed to read '%0': %1");
+    diags.Report(diagID) << artifactPath
                          << bufferOrErr.getError().message();
+    return;
+  }
+  const auto hash = llvm::SHA256::hash(llvm::arrayRefFromStringRef(
+      (*bufferOrErr)->getBuffer()));
+  const std::string actualDigest = llvm::toHex(hash, /*LowerCase=*/true);
+  if (actualDigest != expectedDigest) {
+    unsigned diagID = diags.getCustomDiagID(
+        DiagnosticsEngine::Error,
+        "CIR_CONTROL_ARTIFACT_DIGEST_MISMATCH: selected declarations '%0' "
+        "do not match the expected SHA-256 identity");
+    diags.Report(diagID) << artifactPath;
     return;
   }
 

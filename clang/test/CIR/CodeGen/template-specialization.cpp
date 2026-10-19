@@ -1,10 +1,10 @@
 // RUN: %clang_cc1 -std=c++20 -triple x86_64-unknown-linux-gnu -Wno-unused-value -fclangir -emit-cir %s -o %t.cir
 // RUN: FileCheck --input-file=%t.cir %s -check-prefix=CIR
 // RUN: printf '_ZN14MemberTemplateIiE5valueEv\n' > %t.member-roots
-// RUN: %clang_cc1 -std=c++20 -triple x86_64-unknown-linux-gnu -Wno-unused-value -fclangir -emit-cir -fclangir-emit-selected-decls=%t.member-roots -skip-function-bodies %s -o %t-member.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -std=c++20 -triple x86_64-unknown-linux-gnu -Wno-unused-value -fclangir -emit-cir -fclangir-emit-selected-decls=%t.member-roots -skip-function-bodies %s -o %t-member.cir
 // RUN: FileCheck --input-file=%t-member.cir %s -check-prefix=MEMBER
 // RUN: printf '_Z15make_angle_testv\n_Z11fuzzOverlapv\n_ZN17callable_identity18useDecoderTemplateEv\n_Z17useNestedMetadatav\n' > %t.callable-roots
-// RUN: %clang_cc1 -std=c++20 -triple x86_64-unknown-linux-gnu -Wno-unused-value -fclangir -emit-cir -fclangir-emit-selected-decls=%t.callable-roots -skip-function-bodies %s -o %t-callable.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -std=c++20 -triple x86_64-unknown-linux-gnu -Wno-unused-value -fclangir -emit-cir -fclangir-emit-selected-decls=%t.callable-roots -skip-function-bodies %s -o %t-callable.cir
 // RUN: FileCheck --input-file=%t-callable.cir %s -check-prefix=CALLABLE-SELECTED
 // RUN: %clang_cc1 -std=c++20 -triple x86_64-unknown-linux-gnu -Wno-unused-value -fclangir -emit-llvm %s -o %t-cir.ll
 // RUN: FileCheck --input-file=%t-cir.ll %s -check-prefix=LLVM

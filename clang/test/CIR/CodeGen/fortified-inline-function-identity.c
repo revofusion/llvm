@@ -1,7 +1,7 @@
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -disable-llvm-passes %s -o %t.cir
 // RUN: FileCheck %s --check-prefix=CIR --input-file=%t.cir
 // RUN: printf 'usr:c:@F@memset\nparse-usr:c:@F@memset\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -disable-llvm-passes -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.selected.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -disable-llvm-passes -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.selected.cir
 // RUN: FileCheck %s --check-prefix=SELECTED --input-file=%t.selected.cir
 
 typedef __SIZE_TYPE__ size_t;

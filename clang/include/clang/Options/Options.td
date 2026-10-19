@@ -3399,7 +3399,7 @@ def emit_cir_bytecode : Flag<["-"], "emit-cir-bytecode">,
   HelpText<"Build ASTs and then lower to ClangIR MLIR bytecode">;
 def fclangir_emit_selected_decls_EQ : Joined<["-"], "fclangir-emit-selected-decls=">,
   Group<f_Group>, Visibility<[ClangOption, CC1Option]>,
-  HelpText<"Emit only the newline-delimited CIR symbol roots listed in the specified file">,
+  HelpText<"Emit only CIR roots from a producer-control artifact identified by sha256:<64 lowercase hex>:<absolute path>; source VFS does not authorize this file">,
   MarshallingInfoString<CodeGenOpts<"ClangIRSelectedDeclsFile">>;
 def fclangir_aeneas_metadata : Flag<["-"], "fclangir-aeneas-metadata">,
   Group<f_Group>, Visibility<[ClangOption, CC1Option]>,

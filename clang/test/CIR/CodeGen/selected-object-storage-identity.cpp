@@ -6,7 +6,7 @@
 // The roots are plain emission roots on purpose: a parse-symbol root would
 // parse late()'s body eagerly and complete Meta<int> before early() emits.
 // RUN: printf '_Z5earlyv\n_Z4latev\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -fclangir-aeneas-metadata -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -fclangir-aeneas-metadata -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --input-file=%t.cir
 
 template <typename T> struct Meta {

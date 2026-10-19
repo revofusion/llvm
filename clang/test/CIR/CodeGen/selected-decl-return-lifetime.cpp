@@ -1,5 +1,5 @@
 // RUN: printf '_Z16direct_temporaryv\n_Z16braced_aggregatev\n_Z16branch_temporaryb\n_Z18template_temporaryIiE7Payloadv\n_Z11nrvo_resultv\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --implicit-check-not=@_Z9unrelatedv --input-file=%t.cir
 
 struct Payload {

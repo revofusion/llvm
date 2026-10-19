@@ -12,14 +12,14 @@
 // Select the lexically first namespace-scope lambda under its AST-derived
 // symbol $_0 while a function-owned lambda is mangled ahead of it.
 // RUN: printf 'parse-symbol:_ZN6syncer12_GLOBAL__N_112consumeLocalEi\nparse-symbol:_ZZN6syncer12_GLOBAL__N_112consumeLocalEiENK3$_0clEv\nparse-symbol:_ZNK6syncer12_GLOBAL__N_13$_0clEv\nparse-symbol:_ZNK6syncer12_GLOBAL__N_13$_1clEv\nparse-symbol:_ZN6syncer8touchAllEi\n_ZN6syncer12_GLOBAL__N_112consumeLocalEi\n_ZNK6syncer12_GLOBAL__N_13$_0clEv\n_ZN6syncer8touchAllEi\n' > %t.name-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.name-roots -skip-function-bodies %s -o %t.name.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.name-roots -skip-function-bodies %s -o %t.name.cir
 // RUN: FileCheck %s --check-prefix=NAME --input-file=%t.name.cir
 //
 // Selecting the lexically second namespace-scope lambda under $_1 must bind
 // the state lambda (returns int), never the shifted name lambda (returns
 // const char *): the exact symbol is declaration identity, not a counter.
 // RUN: printf 'parse-symbol:_ZN6syncer12_GLOBAL__N_112consumeLocalEi\nparse-symbol:_ZZN6syncer12_GLOBAL__N_112consumeLocalEiENK3$_0clEv\nparse-symbol:_ZNK6syncer12_GLOBAL__N_13$_0clEv\nparse-symbol:_ZNK6syncer12_GLOBAL__N_13$_1clEv\nparse-symbol:_ZN6syncer8touchAllEi\n_ZN6syncer12_GLOBAL__N_112consumeLocalEi\n_ZNK6syncer12_GLOBAL__N_13$_1clEv\n_ZN6syncer8touchAllEi\n' > %t.state-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.state-roots -skip-function-bodies %s -o %t.state.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.state-roots -skip-function-bodies %s -o %t.state.cir
 // RUN: FileCheck %s --check-prefix=STATE --input-file=%t.state.cir
 //
 // A constrained call inside a still-unparsed body eagerly instantiates
@@ -28,7 +28,7 @@
 // the two lexically earlier lambdas (Chromium base::BindRepeating +
 // BindImplWouldSucceed shape). The lexically first lambda must own $_0.
 // RUN: printf 'parse-symbol:_ZN6syncer14bindingCarrierEb\nparse-symbol:_ZZN6syncer14bindingCarrierEbENK3$_0clEv\nparse-symbol:_ZZN6syncer14bindingCarrierEbENK3$_1clEv\n_ZN6syncer14bindingCarrierEb\n_ZZN6syncer14bindingCarrierEbENK3$_0clEv\n' > %t.bind-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.bind-roots -skip-function-bodies %s -o %t.bind.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.bind-roots -skip-function-bodies %s -o %t.bind.cir
 // RUN: FileCheck %s --check-prefix=BIND --input-file=%t.bind.cir
 
 namespace syncer {

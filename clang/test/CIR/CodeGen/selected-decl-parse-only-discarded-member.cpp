@@ -1,5 +1,5 @@
 // RUN: printf 'parse-usr:c:@F@selected#\nparse-symbol:_ZN6HelperIZ8selectedvE3$_0FivEE3RunERKS0_\n_ZN6HelperIZ8selectedvE3$_0FivEE4BindEOS0_\n_ZN6HelperIZ8selectedvE3$_0FivEE7RunOnceEOS0_\n_ZZ8selectedvEN3$_0clEv\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --check-prefix=SELECTED --input-file=%t.cir
 
 // A parse-only selector preserves the dependent member body for discovery. It

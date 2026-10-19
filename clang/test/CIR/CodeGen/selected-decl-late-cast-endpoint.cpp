@@ -1,5 +1,5 @@
 // RUN: printf 'usr:c:@F@selected_cast<#I>#*v#\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --implicit-check-not='cir.func' --implicit-check-not=@_Z9unrelatedv --input-file=%t.cir
 
 template <typename T>

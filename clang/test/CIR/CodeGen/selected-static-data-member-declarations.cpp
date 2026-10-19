@@ -8,7 +8,7 @@
 // used as a value, an externally linked class member used as a value, and an
 // internal class member used as a non-type template argument.
 // RUN: printf '_ZN12_GLOBAL__N_128MetadataMultilayerEncodeTest17kNumSpatialLayersE\n_ZN2v88internal8compiler17MoveOptimizerTest6kF32_2E\n_ZN5blink12_GLOBAL__N_121LineBreakIteratorPool9kCapacityE\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++14 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++14 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --input-file=%t.cir
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++14 -fclangir -emit-cir %s -o %t.ordinary.cir
 // RUN: FileCheck %s --check-prefix=ORDINARY --implicit-check-not=@_ZN12_GLOBAL__N_128MetadataMultilayerEncodeTest17kNumSpatialLayersE --implicit-check-not=@_ZN2v88internal8compiler17MoveOptimizerTest6kF32_2E --implicit-check-not=@_ZN5blink12_GLOBAL__N_121LineBreakIteratorPool9kCapacityE --input-file=%t.ordinary.cir

@@ -1,5 +1,5 @@
 // RUN: printf '_ZN5fxcrt8selectedERKNS_18StringViewTemplateIcEEPKc\n_ZN5fxcrteqERKNS_18StringViewTemplateIcEEPKc\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --implicit-check-not=@_ZN5fxcrt9unrelatedEv --input-file=%t.cir
 
 namespace fxcrt {

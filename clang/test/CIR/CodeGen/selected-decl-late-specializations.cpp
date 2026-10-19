@@ -1,5 +1,5 @@
 // RUN: printf '_Z16selectedTemplateIiEiT_\n_ZN6HolderIiED1Ev\n_Z22selectedLambdaTemplateIiEiT_\n_ZZ22selectedLambdaTemplateIiEiT_ENKUlvE_clEv\n_Z15selectEnclosingIiEiT_\n_ZN10LateMemberIiE7convertIiEEiT_\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --input-file=%t.cir --implicit-check-not=@_Z17unrelatedTemplateIiEiT_
 
 // Force an implicit free function-template specialization into the AST before

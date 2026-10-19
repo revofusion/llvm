@@ -1,5 +1,5 @@
 // RUN: printf 'source-root:11:18:11:50:%s|_ZL18tint_static_init_0\n_ZL18tint_static_init_0\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --input-file=%t.cir
 
 #define CAT_INNER(A, B) A##B

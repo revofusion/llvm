@@ -1,19 +1,19 @@
 // RUN: printf '_Z8selectedv\n_Z12selectedUptrv\n_ZN4MoveC1EOS_\n_Z15cxx_identity_fnIiEN13cxx_enable_ifIXeqstT_Li4EEiE4typeES1_\n_Z11selectedVttv\n_ZN10VTableLeafC1Ev\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --implicit-check-not=@_Z9unrelatedv --input-file=%t.cir
 // RUN: FileCheck %s --check-prefix=VTABLE-CLOSURE --input-file=%t.cir
 // RUN: printf '_ZN11VirtualBaseD1Ev\n_ZN14VirtualDerivedD1Ev\n' > %t.overlap.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.overlap.roots -skip-function-bodies %s -o %t.overlap.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.overlap.roots -skip-function-bodies %s -o %t.overlap.cir
 // RUN: FileCheck %s --check-prefix=OVERLAP --input-file=%t.overlap.cir
 // RUN: printf '_ZN11DtorDerivedC1Ei\n_ZN11DtorDerivedD1Ev\n' > %t.structor-overlap.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.structor-overlap.roots -skip-function-bodies %s -o %t.structor-overlap.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.structor-overlap.roots -skip-function-bodies %s -o %t.structor-overlap.cir
 // RUN: FileCheck %s --check-prefix=STRUCTOR-OVERLAP --input-file=%t.structor-overlap.cir
 // The retained Chromium failures referenced non-virtual D1 entry points for
 // named classes in anonymous namespaces.  Select only the body that creates
 // those objects; D1/D2 are its exact Itanium ABI companion closure, while D0
 // and the unrelated anonymous class remain absent.
 // RUN: printf 'anonymousDtorSelected\n' > %t.anonymous-dtor.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.anonymous-dtor.roots -skip-function-bodies %s -o %t.anonymous-dtor.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++17 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.anonymous-dtor.roots -skip-function-bodies %s -o %t.anonymous-dtor.cir
 // RUN: FileCheck %s --check-prefix=ANONYMOUS-DTOR --implicit-check-not=@_ZN7network12_GLOBAL__N_124TestCookieChangeListenerD0Ev --implicit-check-not=@_ZN7network12_GLOBAL__N_117UnrelatedListenerD --input-file=%t.anonymous-dtor.cir
 
 

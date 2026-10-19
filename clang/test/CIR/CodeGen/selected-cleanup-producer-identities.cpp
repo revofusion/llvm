@@ -1,17 +1,17 @@
 // RUN: echo "_Z19selected_conversionI3BigEbRKT_" > %t.conversion.roots
-// RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.conversion.roots -skip-function-bodies %s -o %t.conversion.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.conversion.roots -skip-function-bodies %s -o %t.conversion.cir
 // RUN: FileCheck --check-prefix=CONVERSION --input-file=%t.conversion.cir %s
 // RUN: echo "_Z24selected_user_conversionRK7Adapter" > %t.user-conversion.roots
-// RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.user-conversion.roots -skip-function-bodies %s -o %t.user-conversion.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.user-conversion.roots -skip-function-bodies %s -o %t.user-conversion.cir
 // RUN: FileCheck --check-prefix=USER-CONVERSION --implicit-check-not=constructor_symbol --input-file=%t.user-conversion.cir %s
 // RUN: echo "_Z20selected_call_resultRK7Adapter" > %t.call-result.roots
-// RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.call-result.roots -skip-function-bodies %s -o %t.call-result.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.call-result.roots -skip-function-bodies %s -o %t.call-result.cir
 // RUN: FileCheck --check-prefix=CALL-RESULT --implicit-check-not=constructor_symbol --input-file=%t.call-result.cir %s
 // RUN: echo "_Z27selected_structured_cleanupv" > %t.automatic.roots
-// RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.automatic.roots -skip-function-bodies %s -o %t.automatic.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.automatic.roots -skip-function-bodies %s -o %t.automatic.cir
 // RUN: FileCheck --check-prefix=AUTOMATIC --input-file=%t.automatic.cir %s
 // RUN: echo "selected_conditional_result" > %t.conditional.roots
-// RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.conditional.roots -skip-function-bodies %s -o %t.conditional.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.conditional.roots -skip-function-bodies %s -o %t.conditional.cir
 // RUN: FileCheck --check-prefix=CONDITIONAL --input-file=%t.conditional.cir %s
 
 struct Big {

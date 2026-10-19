@@ -1,5 +1,5 @@
 // RUN: echo "_Z13use_bind_oncev" > %t.roots
-// RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o - | FileCheck %s
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o - | FileCheck %s
 
 struct Callback {
   Callback();

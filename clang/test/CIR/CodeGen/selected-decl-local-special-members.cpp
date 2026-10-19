@@ -24,7 +24,7 @@ void local() {
   ScopedEvent event;
 }
 // RUN: printf 'parse-usr:c:@F@selected_nested#\nparse-usr:c:selected-decl-local-special-members.cpp@182@F@selected_nested#@Sa@F@operator()#1\nparse-usr:c:selected-decl-local-special-members.cpp@209@F@selected_nested#@Sa@F@operator()#1@Sa@F@operator()#I#1\nlambda-usr:0:82:c:selected-decl-local-special-members.cpp@182@F@selected_nested#@Sa@F@operator()#1c:selected-decl-local-special-members.cpp@209@F@selected_nested#@Sa@F@operator()#1@Sa@F@operator()#I#1\nparse-usr:c:@F@local#\n_ZZ5localvEN11ScopedEventD2Ev\n_ZN12DefaultedOutD2Ev\nparse-usr:c:@S@LambdaCaptureKinds@F@run#I#\nlambda-usr:1:32:c:@S@LambdaCaptureKinds@F@run#I#c:@S@LambdaCaptureKinds@F@run#I#@Sa@F@operator()#1\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --check-prefix=SELECTED --implicit-check-not=@_Z15selected_nestedv --implicit-check-not=@_Z5localv --implicit-check-not=@_ZN18LambdaCaptureKinds3runEi --implicit-check-not=@_ZZN18LambdaCaptureKinds3runEiENKUlvE_clEv --input-file=%t.cir
 
 struct LambdaCaptureKinds {

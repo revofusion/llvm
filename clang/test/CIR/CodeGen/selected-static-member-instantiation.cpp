@@ -10,12 +10,12 @@
 // definition for the extern-template member and a linkonce_odr definition for
 // the ordinary implicit instantiation, never a declaration-only global.
 // RUN: printf 'selectedRoot\n' > %t.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.roots -skip-function-bodies %s -o %t.cir
 // RUN: FileCheck %s --input-file=%t.cir
 // A campaign manifest can also select the extern-template member itself as an
 // exact root symbol; it must bind to the same available_externally definition.
 // RUN: printf '_ZN12SharedStringIcE4nposE\nselectedRoot\n' > %t.var-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.var-roots -skip-function-bodies %s -o %t.var.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.var-roots -skip-function-bodies %s -o %t.var.cir
 // RUN: FileCheck %s --check-prefix=VAR-ROOT --input-file=%t.var.cir
 
 template <typename T>

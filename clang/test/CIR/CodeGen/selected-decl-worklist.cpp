@@ -1,73 +1,73 @@
 // RUN: printf 'selected\n' > %t.symbol-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.symbol-roots -skip-function-bodies %s -o %t.symbol.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.symbol-roots -skip-function-bodies %s -o %t.symbol.cir
 // RUN: FileCheck %s --check-prefixes=CHECK,SYMBOL --implicit-check-not=@_Z9unrelatedv --input-file=%t.symbol.cir
 // RUN: printf 'usr:c:@F@selected\n' > %t.usr-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.usr-roots -skip-function-bodies %s -o %t.usr.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.usr-roots -skip-function-bodies %s -o %t.usr.cir
 // RUN: FileCheck %s --check-prefixes=CHECK,USR --implicit-check-not=@_Z9unrelatedv --input-file=%t.usr.cir
 // RUN: printf 'symbol-usr:5:stalec:@F@selected\nstale\n' > %t.symbol-usr-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.symbol-usr-roots -skip-function-bodies %s -o %t.symbol-usr.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.symbol-usr-roots -skip-function-bodies %s -o %t.symbol-usr.cir
 // RUN: FileCheck %s --check-prefix=SYMBOL-USR --implicit-check-not=@_Z9unrelatedv --input-file=%t.symbol-usr.cir
 // A symbol-USR pair and a separately selected ABI variant can share one
 // constructor USR. Each exact symbol must retain only its own definition.
 // RUN: printf 'symbol-usr:14:_ZN4LeafC1EOS_c:@S@Leaf@F@Leaf#&&$@S@Leaf#\n_ZN4LeafC2EOS_\n' > %t.ctor-collision-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.ctor-collision-roots -skip-function-bodies %s -o %t.ctor-collision.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.ctor-collision-roots -skip-function-bodies %s -o %t.ctor-collision.cir
 // RUN: FileCheck %s --check-prefix=CTOR-COLLISION --input-file=%t.ctor-collision.cir
 // Anonymous lambda discriminators must be lexical-order deterministic, not
 // first-mangling-order. The selected ctor/dtor name the SECOND lambda in
 // lambdaCarrier as $_1 even though selected emission mangles it first: the
 // first lambda is only called directly and is never a selected root.
 // RUN: printf '_ZN7DiscBoxIlEC2IRZ13lambdaCarriervE3$_1EEOT_\n_ZN8DiscSinkIZ13lambdaCarriervE3$_1ED2Ev\nparse-symbol:_Z13lambdaCarrierv\nparse-usr:c:@F@lambdaCarrier#\n' > %t.disc-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.disc-roots -skip-function-bodies %s -o %t.disc.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.disc-roots -skip-function-bodies %s -o %t.disc.cir
 // RUN: FileCheck %s --check-prefix=DISC --input-file=%t.disc.cir
 // RUN: printf '_Z7missingv\nusr:c:@F@missing\n' > %t.missing-roots
-// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.missing-roots -skip-function-bodies %s -o %t.missing.cir 2>&1 | FileCheck %s --check-prefix=MISSING
+// RUN: not %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.missing-roots -skip-function-bodies %s -o %t.missing.cir 2>&1 | FileCheck %s --check-prefix=MISSING
 // RUN: printf '_Z10discoveredIiEiv\nparse-usr:c:@F@parse_only#\nparse-usr:c:@FT@>1#Tdiscovered#I#\n' > %t.parse-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.parse-roots -skip-function-bodies %s -o %t.parse.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.parse-roots -skip-function-bodies %s -o %t.parse.cir
 // RUN: FileCheck %s --check-prefix=PARSE --implicit-check-not=@_Z10parse_onlyv --implicit-check-not=@_Z9unrelatedv --input-file=%t.parse.cir
 // A parse-only dependent defaulted method is metadata for future
 // specializations, not a Sema definition request. Pair it with an exact
 // definition root because parse-only metadata cannot anchor selected-decl mode.
 // RUN: printf 'selected\nparse-usr:c:@ST>1#T@DependentMove@F@operator=#&&>@ST>1#T@DependentMove1t0.0#\n' > %t.dependent.roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.dependent.roots -skip-function-bodies %s -o /dev/null
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.dependent.roots -skip-function-bodies %s -o /dev/null
 // The Chromium gaps were a constrained free-function specialization and a
 // member function-template specialization of a concrete class template.
 // Select both by exact USR while retaining their patterns only for parsing.
 // RUN: printf 'parse-usr:c:@F@observedCheck<#I#I#$@S@ObservedFunctor>#I#I#S0_#\nparse-usr:c:@FT@>3#T#T#TobservedCheck#t0.0#t0.1#t0.2#I#\nusr:c:@F@observedCheck<#I#I#$@S@ObservedFunctor>#I#I#S0_#\nparse-usr:c:@S@ObservedFunctorTraits>#$@S@ObservedFunctor@F@Invoke<#S0_#p1I>#&&S0_#&&I#S\nparse-usr:c:@ST>1#T@ObservedFunctorTraits@FT@>2#T#pTInvoke#&&t1.0#P&&t1.1#I#S\nusr:c:@S@ObservedFunctorTraits>#$@S@ObservedFunctor@F@Invoke<#S0_#p1I>#&&S0_#&&I#S\n' > %t.observed-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.observed-roots -skip-function-bodies %s -o %t.observed.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.observed-roots -skip-function-bodies %s -o %t.observed.cir
 // RUN: FileCheck %s --check-prefix=OBSERVED --implicit-check-not='ast_decl_usr = "c:@FT@>3#T#T#TobservedCheck#t0.0#t0.1#t0.2#I#"' --implicit-check-not='ast_decl_usr = "c:@ST>1#T@ObservedFunctorTraits@FT@>2#T#pTInvoke#&&t1.0#P&&t1.1#I#S"' --implicit-check-not='ast_decl_usr = "c:@S@ObservedFunctorTraits>#$@S@ObservedFunctor@F@Invoke<#S0_#p1L>#&&S0_#&&L#S"' --input-file=%t.observed.cir
 // A concrete member-template specialization must expand its forwarding pack
 // before CIRGen enters the selected body. The pattern is parse-only: only the
 // exact int specialization is an authenticated definition root.
 // RUN: printf 'parse-usr:c:@ST>1#T@ObservedFunctorTraits@FT@>2#T#pTInvoke#&&t1.0#P&&t1.1#I#S\nusr:c:@S@ObservedFunctorTraits>#$@S@ObservedFunctor@F@Invoke<#S0_#p1I>#&&S0_#&&I#S\n' > %t.pack-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -fclangir-aeneas-metadata -emit-cir -fclangir-emit-selected-decls=%t.pack-roots -skip-function-bodies %s -o %t.pack.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -fclangir-aeneas-metadata -emit-cir -fclangir-emit-selected-decls=%t.pack-roots -skip-function-bodies %s -o %t.pack.cir
 // RUN: FileCheck %s --check-prefix=PACK --implicit-check-not='ast_decl_usr = "c:@ST>1#T@ObservedFunctorTraits@FT@>2#T#pTInvoke#&&t1.0#P&&t1.1#I#S"' --implicit-check-not='ast_decl_usr = "c:@S@ObservedFunctorTraits>#$@S@ObservedFunctor@F@Invoke<#S0_#p1L>#&&S0_#&&L#S"' --input-file=%t.pack.cir
 // A symbol-selected and a USR-selected function-template specialization each
 // materialize only their exact same-spelling FunctionDecl and body closure.
 // RUN: printf '_Z6rootedIiEiT_\nparse-usr:c:@F@observeInt#\n' > %t.template-symbol-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -fclangir-aeneas-metadata -emit-cir -fclangir-emit-selected-decls=%t.template-symbol-roots -skip-function-bodies %s -o %t.template-symbol.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -fclangir-aeneas-metadata -emit-cir -fclangir-emit-selected-decls=%t.template-symbol-roots -skip-function-bodies %s -o %t.template-symbol.cir
 // RUN: FileCheck %s --check-prefix=TEMPLATE-SYMBOL --implicit-check-not=@_Z6rootedIlEiT_ --implicit-check-not=@_Z4leafIlEiT_ --implicit-check-not='ast_decl_usr = "c:@F@rooted<#L>#L#"' --implicit-check-not='ast_decl_usr = "c:@F@leaf<#L>#L#"' --input-file=%t.template-symbol.cir
 // RUN: printf 'usr:c:@F@rooted<#L>#L#\nparse-usr:c:@F@observeLong#\n' > %t.template-usr-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -fclangir-aeneas-metadata -emit-cir -fclangir-emit-selected-decls=%t.template-usr-roots -skip-function-bodies %s -o %t.template-usr.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -fclangir-aeneas-metadata -emit-cir -fclangir-emit-selected-decls=%t.template-usr-roots -skip-function-bodies %s -o %t.template-usr.cir
 // RUN: FileCheck %s --check-prefix=TEMPLATE-USR --implicit-check-not=@_Z6rootedIiEiT_ --implicit-check-not=@_Z4leafIiEiT_ --implicit-check-not='ast_decl_usr = "c:@F@rooted<#I>#I#"' --implicit-check-not='ast_decl_usr = "c:@F@leaf<#I>#I#"' --input-file=%t.template-usr.cir
 // A libc++-shaped inline ABI namespace can hide a template dependency behind
 // an ordinary exact root. The dependency is not selected by spelling: it must
 // enter the exact declaration worklist while the root body is emitted.
 // RUN: printf 'libcxxSelected\nparse-usr:c:@N@std@N@__Cr@FT@>1#TlibraryLeaf#t0.0#\n' > %t.libcxx-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.libcxx-roots -skip-function-bodies %s -o %t.libcxx.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.libcxx-roots -skip-function-bodies %s -o %t.libcxx.cir
 // RUN: FileCheck %s --check-prefix=LIBCXX --implicit-check-not=@_ZNSt4__Cr11libraryLeafIlEEiT_ --implicit-check-not=@_ZNSt4__Cr15libcxxUnrelated --input-file=%t.libcxx.cir
 // A libc++ for_each specialization whose function-object argument is a local
 // capturing lambda must retain the canonical instantiated FunctionDecl
 // identity when selected-closure emission rewrites its worklist entry to the
 // defining redeclaration.
 // RUN: printf 'nestedLibcxxSelected\n' > %t.nested-libcxx-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.nested-libcxx-roots %s -o %t.nested-libcxx.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.nested-libcxx-roots %s -o %t.nested-libcxx.cir
 // RUN: FileCheck %s --check-prefix=NESTED-LIBCXX --input-file=%t.nested-libcxx.cir
 // A selected specialization can be nested below an unselected class-template
 // member and can itself take that member's local lambda as a template argument.
 // The exact function and lambda identities must materialize their ABI symbols
 // without first emitting the enclosing member body.
 // RUN: printf 'usr:c:@F@selectedNestedCall<#I#I#$@S@NestedBox>#I@F@at#I#I#1@Sa>#I#I#S0_#\nlambda-usr:0:30:c:@ST>1#T@NestedBox@F@at#I#I#1c:@ST>1#T@NestedBox@F@at#I#I#1@Sa@F@operator()#I#I#1\nparse-symbol:_ZNK9NestedBoxIiE2atEii\nparse-usr:c:@ST>1#T@NestedBox@F@at#I#I#1\n' > %t.nested-lambda-symbol-roots
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.nested-lambda-symbol-roots -skip-function-bodies %s -o %t.nested-lambda-symbol.cir
+// RUN: %python %S/../Inputs/selected-decl-artifact.py %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -fclangir-emit-selected-decls=%t.nested-lambda-symbol-roots -skip-function-bodies %s -o %t.nested-lambda-symbol.cir
 // RUN: FileCheck %s --check-prefix=NESTED-LAMBDA-SYMBOL --implicit-check-not=@_ZNK9NestedBoxIiE2atEii --input-file=%t.nested-lambda-symbol.cir
 
 
