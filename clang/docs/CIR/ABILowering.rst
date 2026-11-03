@@ -22,8 +22,11 @@ runs as an MLIR pass in the compilation pipeline.
 Native parameter declaration identity
 -------------------------------------
 
-CIRGen attaches ``cir.parameter_identity`` dictionaries to entry arguments at
-the actual ``FunctionArgList``/entry-block association. ``owner`` is the exact
+CIRGen attaches ``cir.parameter_identity`` dictionaries using the actual
+``FunctionArgList`` association, shared by declarations and definition entry
+arguments. Source type and member-pointer metadata use that same association,
+including hidden object-size parameters, never positional offsets.
+``owner`` is the exact
 ``ast_decl_linkage_name`` ABI endpoint; distinct canonical instantiated function
 declarations claiming that endpoint are rejected (ordinary redeclarations are
 allowed). ``role`` is ``source``, ``implicit_object``, ``virtual_base``, or
@@ -37,17 +40,23 @@ Depth and index must be nonnegative signless ``i64`` attributes; other integer
 types and unknown dictionary fields are rejected. Equality uses only the
 primitive owner, role, depth, and index values, never dictionary equality.
 The parameter home alloca receives the same dictionary directly from that
-association; local shadows never receive it. When Ignore removes an entry
-argument, lowering also removes this binder attribute from its former home,
-which remains ordinary local storage with other metadata unchanged.
+association; local shadows never receive it. CIRGen also authenticates the
+prolog initialization store with ``cir.parameter_initialization``. When Ignore
+removes an entry argument, its aggregate home retains its source identity and
+receives the unit attribute ``cir.abi_ignored_parameter``. It remains addressable
+local storage, not a fabricated physical parameter. Lowering erases only the
+authenticated initialization store, leaving the storage uninitialized as in
+Classic CodeGen. Duplicate homes, non-aggregate homes, mismatched stores, and
+unsupported remaining argument uses are refused rather than replaced by poison.
 
-Nonvoid definitions also publish ``cir.return_slot_identity`` with owner and
+Nonvoid source-owned declarations also publish ``cir.return_slot_identity`` with owner and
 ``return_slot`` role. Indirect-return lowering attaches that role to the new
 sret argument. Direct/coerced and Extend arguments retain their dictionaries;
-Ignore removes the corresponding argument and dictionary together. Definitions
-carrying native AST ownership reject missing, mismatched, or duplicate
-declaration identities before rewriting. Standalone CIR without AST ownership
-does not claim source identity.
+Ignore removes the physical argument and its argument dictionary together,
+not the surviving source home's provenance. All functions carrying native AST
+ownership reject missing, mismatched, or duplicate declaration identities before
+rewriting. Source-less runtime declarations and standalone CIR without AST
+ownership do not claim source identity.
 
 Expand/split and indirect-byval arguments remain unsupported and are explicitly
 rejected by argument index and ABI classification, rather than synthesizing

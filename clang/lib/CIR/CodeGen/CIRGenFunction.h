@@ -1138,6 +1138,12 @@ public:
   clang::QualType buildFunctionArgList(clang::GlobalDecl gd,
                                        FunctionArgList &args);
 
+  /// Publish identities from the same argument builder used by definitions,
+  /// including source-owned declarations that do not have an entry block.
+  bool publishParameterIdentities(cir::FuncOp function,
+                                  const FunctionArgList &args,
+                                  SourceLocation loc);
+
   /// Emit the function prologue: declare function arguments in the symbol
   /// table.
   void emitFunctionProlog(const FunctionArgList &args, mlir::Block *entryBB,

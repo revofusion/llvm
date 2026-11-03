@@ -1,4 +1,6 @@
-// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c11 -Wno-deprecated-non-prototype -fclangir -emit-cir %s -o - | FileCheck %s
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c11 -Wno-deprecated-non-prototype -fclangir -emit-cir %s -o %t
+// RUN: FileCheck %s --input-file=%t
+// RUN: FileCheck %s --input-file=%t --check-prefix=POS
 
 int unnamed(int, int value) { return value; }
 // CHECK: cir.func{{.*}} @unnamed(
@@ -24,6 +26,13 @@ unsigned long sizes(const void *const a __attribute__((pass_object_size(0))),
 // CHECK-SAME: role = "pass_object_size"
 // CHECK-SAME: function_scope_index = 1 : i64
 // CHECK-SAME: role = "pass_object_size"
+// POS: cir.func{{.*}} @sizes(
+// POS-SAME: role = "source"
+// POS-SAME: cir.ast_source_type = [{{[^]]*}}kind = "value"
+// POS-SAME: role = "pass_object_size"
+// POS-SAME: role = "source"
+// POS-SAME: cir.ast_source_type = [{{[^]]*}}kind = "value"
+// POS-SAME: role = "pass_object_size"
 
 int shadow(int value) {
   { int value = 7; (void)value; }

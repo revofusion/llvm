@@ -7288,6 +7288,16 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
     facts.set("null_adjustment_value", builder.getStringAttr("0"));
     return facts.getDictionary(&getMLIRContext());
   };
+  CIRGenFunction parameterProducer(*this, builder);
+  FunctionArgList parameters;
+  llvm::SmallVector<mlir::ArrayAttr, 8> argumentSourceTypes;
+  if (emissionFunctionDecl && !isThunk) {
+    const FunctionDecl *owner = emissionFunctionDecl->getDefinition();
+    if (!owner)
+      owner = emissionFunctionDecl->getCanonicalDecl();
+    parameterProducer.curGD = globalDecl.getWithDecl(owner);
+    parameterProducer.buildFunctionArgList(parameterProducer.curGD, parameters);
+  }
   if (functionDecl) {
     auto sourceTypeLayer = [&](QualType type, StringRef kind,
                                bool referenceStorage) {
@@ -7362,6 +7372,15 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
       }
       return builder.getArrayAttr(layers);
     };
+    for (const VarDecl *parameter : parameters) {
+      auto facts = sourceType(parameter->getType());
+      if (!facts) {
+        errorNYI(parameter->getSourceRange(),
+                 "function parameter type without complete source identity");
+        return;
+      }
+      argumentSourceTypes.push_back(*facts);
+    }
     if (functionDecl->getReturnType()->isObjCObjectPointerType()) {
       std::optional<mlir::ArrayAttr> returnSourceType =
           sourceType(functionDecl->getReturnType());
@@ -7377,7 +7396,7 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
     llvm::SmallVector<mlir::Attribute, 8> parameterSourceTypes;
     parameterSourceTypes.reserve(explicitParams + 1);
     if (const auto *method = dyn_cast<CXXMethodDecl>(functionDecl);
-        method && !method->isStatic()) {
+        method && method->isImplicitObjectMemberFunction()) {
       std::optional<mlir::ArrayAttr> thisSourceType =
           sourceType(method->getThisType());
       if (!thisSourceType) {
@@ -7496,73 +7515,22 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
   });
   // `constructAttributeList` replaces the complete per-argument attribute
   // dictionary, so source-type facts must be attached after ABI attributes.
-  if (auto sourceTypes =
-          func->getAttrOfType<mlir::ArrayAttr>("ast_param_source_types")) {
-    const unsigned cirParams = func.getNumArguments();
-    const auto *functionDecl =
-        dyn_cast_or_null<FunctionDecl>(globalDecl.getDecl());
-    const bool isStructor = isa_and_nonnull<CXXConstructorDecl>(functionDecl) ||
-                            isa_and_nonnull<CXXDestructorDecl>(functionDecl);
-    if (isStructor && !sourceTypes.empty()) {
-      // `this` is always the first CIR structor parameter. The Itanium VTT
-      // parameter, when present, is inserted immediately after it and has no
-      // source-level parameter type.
-      assert(cirParams && "CIR structor must have a this parameter");
-      func.setArgAttr(0, "cir.ast_source_type", sourceTypes[0]);
-
-      bool passesExplicitParams = true;
-      if (const auto *constructor =
-              dyn_cast<CXXConstructorDecl>(functionDecl)) {
-        if (auto inherited = constructor->getInheritedConstructor())
-          passesExplicitParams = getTypes().inheritingCtorHasParams(
-              inherited, globalDecl.getCtorType());
-      }
-
-      // A base variant of an inheriting constructor can intentionally omit
-      // every explicit source parameter when the inherited constructor
-      // constructs a virtual base. Keep those types in the function-level
-      // source metadata, but do not attach them to nonexistent CIR arguments.
-      if (passesExplicitParams) {
-        unsigned cirIndex = getCXXABI().needsVTTParameter(globalDecl) ? 2 : 1;
-        for (unsigned sourceIndex = 1; sourceIndex < sourceTypes.size();
-             ++sourceIndex)
-          func.setArgAttr(cirIndex++, "cir.ast_source_type",
-                          sourceTypes[sourceIndex]);
-      }
-    } else if (cirParams >= sourceTypes.size()) {
-      const unsigned offset = cirParams - sourceTypes.size();
-      for (unsigned index = 0; index < sourceTypes.size(); ++index)
-        func.setArgAttr(offset + index, "cir.ast_source_type",
-                        sourceTypes[index]);
-    }
+  if (parameters.size() != argumentSourceTypes.size()) {
+    errorNYI(emissionDecl->getSourceRange(),
+             "parameter source type association mismatch");
+    return;
+  }
+  if (emissionFunctionDecl && !isThunk &&
+      !parameterProducer.publishParameterIdentities(
+          func, parameters, emissionFunctionDecl->getLocation()))
+    return;
+  for (auto [index, parameter] : llvm::enumerate(parameters)) {
+    func.setArgAttr(index, "cir.ast_source_type", argumentSourceTypes[index]);
+    if (auto facts = memberPointerFacts(parameter->getType()))
+      func.setArgAttr(index, "cir.ast_member_pointer", facts);
   }
   if (!retAttrs.empty())
     mlir::function_interface_impl::setResultAttrs(func, 0, retAttrs);
-  if (auto sourceTypes =
-          func->getAttrOfType<mlir::ArrayAttr>("ast_param_source_types")) {
-    const unsigned cirParams = func.getNumArguments();
-    if (cirParams >= sourceTypes.size()) {
-      const auto *fd = dyn_cast_or_null<FunctionDecl>(globalDecl.getDecl());
-      const bool isStructor = isa_and_nonnull<CXXConstructorDecl>(fd) ||
-                              isa_and_nonnull<CXXDestructorDecl>(fd);
-      const bool hasThis = isa_and_nonnull<CXXMethodDecl>(fd) &&
-                           !cast<CXXMethodDecl>(fd)->isStatic();
-      const unsigned sourceOffset = cirParams - sourceTypes.size();
-      unsigned cirIndex =
-          isStructor ? (getCXXABI().needsVTTParameter(globalDecl) ? 2 : 1)
-                     : sourceOffset + (hasThis ? 1 : 0);
-      if (fd) {
-        for (unsigned index = 0; index < fd->getNumParams(); ++index) {
-          if (cirIndex >= cirParams)
-            break;
-          if (auto facts =
-                  memberPointerFacts(fd->getParamDecl(index)->getType()))
-            func.setArgAttr(cirIndex, "cir.ast_member_pointer", facts);
-          ++cirIndex;
-        }
-      }
-    }
-  }
   if (functionDecl) {
     if (auto facts =
             memberPointerFacts(functionDecl->getReturnType(), functionDecl)) {

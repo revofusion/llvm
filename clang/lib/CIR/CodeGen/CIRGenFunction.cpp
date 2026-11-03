@@ -424,22 +424,14 @@ static mlir::Value emitArgumentDemotion(CIRGenFunction &cgf, const VarDecl *var,
   return cgf.getBuilder().createFloatingCast(value, ty);
 }
 
-void CIRGenFunction::emitFunctionProlog(const FunctionArgList &args,
-                                        mlir::Block *entryBB,
-                                        const FunctionDecl *fd,
-                                        SourceLocation bodyBeginLoc) {
-  // Naked functions don't have prologues.
-  if (fd && fd->hasAttr<NakedAttr>()) {
-    cgm.errorNYI(bodyBeginLoc, "naked function decl");
-  }
-
-  auto function = cast<cir::FuncOp>(curFn);
+bool CIRGenFunction::publishParameterIdentities(
+    cir::FuncOp function, const FunctionArgList &args, SourceLocation loc) {
   auto owner =
       function->getAttrOfType<mlir::StringAttr>("ast_decl_linkage_name");
   if (!owner || owner.getValue().empty() ||
-      args.size() != entryBB->getNumArguments()) {
-    cgm.errorNYI(bodyBeginLoc, "parameter identity without exact owner or argument association");
-    return;
+      args.size() != function.getNumArguments()) {
+    cgm.errorNYI(loc, "parameter identity without exact owner or argument association");
+    return false;
   }
   mlir::NamedAttrList returnIdentity;
   returnIdentity.set("owner", owner);
@@ -451,10 +443,7 @@ void CIRGenFunction::emitFunctionProlog(const FunctionArgList &args,
   llvm::SmallDenseSet<std::pair<unsigned, unsigned>, 8> sourceIdentities;
   llvm::SmallDenseSet<std::pair<unsigned, unsigned>, 8> sizeIdentities;
   unsigned argumentIndex = 0;
-  // Declare all the function arguments in the symbol table.
-  for (const auto nameValue : llvm::zip(args, entryBB->getArguments())) {
-    const VarDecl *paramVar = std::get<0>(nameValue);
-    mlir::Value paramVal = std::get<1>(nameValue);
+  for (const VarDecl *paramVar : args) {
     mlir::NamedAttrList identity;
     identity.set("owner", owner);
     const auto *parameter = dyn_cast<ParmVarDecl>(paramVar);
@@ -471,7 +460,7 @@ void CIRGenFunction::emitFunctionProlog(const FunctionArgList &args,
       auto &identities = isSource ? sourceIdentities : sizeIdentities;
       if (!identities.insert({depth, index}).second) {
         cgm.errorNYI(parameter->getSourceRange(), "duplicate parameter declaration identity");
-        return;
+        return false;
       }
       mlir::NamedAttrList declaration;
       declaration.set("function_scope_depth", builder.getI64IntegerAttr(depth));
@@ -488,11 +477,34 @@ void CIRGenFunction::emitFunctionProlog(const FunctionArgList &args,
       identity.set("role", builder.getStringAttr("virtual_base"));
     } else {
       cgm.errorNYI(paramVar->getSourceRange(), "unclassified implicit parameter identity");
-      return;
+      return false;
     }
     auto parameterIdentity = identity.getDictionary(&getMLIRContext());
     function.setArgAttr(argumentIndex++, "cir.parameter_identity",
                         parameterIdentity);
+  }
+  return true;
+}
+
+void CIRGenFunction::emitFunctionProlog(const FunctionArgList &args,
+                                      mlir::Block *entryBB,
+                                      const FunctionDecl *fd,
+                                      SourceLocation bodyBeginLoc) {
+  if (fd && fd->hasAttr<NakedAttr>())
+    cgm.errorNYI(bodyBeginLoc, "naked function decl");
+  auto function = cast<cir::FuncOp>(curFn);
+  if (args.size() != entryBB->getNumArguments()) {
+    cgm.errorNYI(bodyBeginLoc, "parameter identity entry argument count mismatch");
+    return;
+  }
+  if (!publishParameterIdentities(function, args, bodyBeginLoc))
+    return;
+  unsigned argumentIndex = 0;
+  for (const auto nameValue : llvm::zip(args, entryBB->getArguments())) {
+    const VarDecl *paramVar = std::get<0>(nameValue);
+    mlir::Value paramVal = std::get<1>(nameValue);
+    auto parameterIdentity = function.getArgAttrOfType<mlir::DictionaryAttr>(
+        argumentIndex++, "cir.parameter_identity");
     CharUnits alignment = getContext().getDeclAlign(paramVar);
     mlir::Location paramLoc = getLoc(paramVar->getSourceRange());
     paramVal.setLoc(paramLoc);
@@ -525,7 +537,9 @@ void CIRGenFunction::emitFunctionProlog(const FunctionArgList &args,
     // Location of the store to the param storage tracked as beginning of
     // the function body.
     mlir::Location fnBodyBegin = getLoc(bodyBeginLoc);
-    builder.CIRBaseBuilderTy::createStore(fnBodyBegin, paramVal, addrVal);
+    auto initialization =
+        builder.CIRBaseBuilderTy::createStore(fnBodyBegin, paramVal, addrVal);
+    initialization->setAttr("cir.parameter_initialization", parameterIdentity);
 
     if (const auto *parm = dyn_cast<ParmVarDecl>(paramVar)) {
       QualType ty = parm->getType();

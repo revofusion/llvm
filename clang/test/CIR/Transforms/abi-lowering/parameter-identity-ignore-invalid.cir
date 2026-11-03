@@ -1,0 +1,47 @@
+// RUN: split-file %s %t
+// RUN: not cir-opt %t/scalar.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=USE
+// RUN: not cir-opt %t/unmarked.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=USE
+// RUN: not cir-opt %t/mismatched.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=USE
+// RUN: not cir-opt %t/duplicate.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=DUPLICATE
+// USE: unsupported use of ignored parameter at argument 0
+// DUPLICATE: duplicate ignored parameter homes at argument 0
+
+//--- scalar.cir
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i) -> !s32i attributes {test_classify = {return = {kind = "direct"}, args = [{kind = "ignore"}]}} {
+    cir.return %a : !s32i
+  }
+}
+//--- unmarked.cir
+!empty = !cir.struct<"Empty" {}>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i8, dense<8>: vector<2xi64>>>} {
+  cir.func @f(%a: !empty {cir.parameter_identity = #p}) attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "ignore"}]}} {
+    %home = cir.alloca "e" align(1) : !cir.ptr<!empty> {cir.parameter_identity = #p}
+    cir.store %a, %home : !empty, !cir.ptr<!empty>
+    cir.return
+  }
+}
+//--- mismatched.cir
+!empty = !cir.struct<"Empty" {}>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}
+#q = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 1 : i64}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i8, dense<8>: vector<2xi64>>>} {
+  cir.func @f(%a: !empty {cir.parameter_identity = #p}) attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "ignore"}]}} {
+    %home = cir.alloca "e" align(1) : !cir.ptr<!empty> {cir.parameter_identity = #q}
+    cir.store %a, %home {cir.parameter_initialization = #p} : !empty, !cir.ptr<!empty>
+    cir.return
+  }
+}
+//--- duplicate.cir
+!empty = !cir.struct<"Empty" {}>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i8, dense<8>: vector<2xi64>>>} {
+  cir.func @f(%a: !empty {cir.parameter_identity = #p}) attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "ignore"}]}} {
+    %home = cir.alloca "e" align(1) : !cir.ptr<!empty> {cir.parameter_identity = #p}
+    %other = cir.alloca "other" align(1) : !cir.ptr<!empty> {cir.parameter_identity = #p}
+    cir.store %a, %home {cir.parameter_initialization = #p} : !empty, !cir.ptr<!empty>
+    cir.return
+  }
+}

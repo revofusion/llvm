@@ -1,15 +1,21 @@
 // RUN: cir-opt %s -cir-call-conv-lowering="classification-attr=test_classify" | FileCheck %s
 !s8i = !cir.int<s, 8>
 !s32i = !cir.int<s, 32>
+!empty = !cir.struct<"Empty" {}>
 #p0 = {owner = "callee", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}
 #p1 = {owner = "callee", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 1 : i64}}
 #p2 = {owner = "callee", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 2 : i64}}
 module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i8, dense<8>: vector<2xi64>>, #dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
-  cir.func @callee(%a: !s32i {cir.parameter_identity = #p0}, %b: !s32i {cir.parameter_identity = #p1}, %c: !s8i {cir.parameter_identity = #p2}) -> !s32i attributes {
+  cir.func private @sink(!cir.ptr<!empty>) attributes {
+    test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}]}
+  }
+  cir.func @callee(%a: !s32i {cir.parameter_identity = #p0}, %b: !empty {cir.parameter_identity = #p1}, %c: !s8i {cir.parameter_identity = #p2}) -> !s32i attributes {
     ast_decl_linkage_name = "callee",
     test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}, {kind = "ignore"}, {kind = "extend", sign_extend = true, coerced_type = !s32i}]}
   } {
-    %home = cir.alloca "ignored" align(4) : !cir.ptr<!s32i> {cir.parameter_identity = #p1}
+    %home = cir.alloca "ignored" align(1) : !cir.ptr<!empty> {cir.parameter_identity = #p1}
+    cir.store %b, %home {cir.parameter_initialization = #p1} : !empty, !cir.ptr<!empty>
+    cir.call @sink(%home) : (!cir.ptr<!empty>) -> ()
     cir.return %a : !s32i
   }
   // CHECK: cir.func{{.*}} @callee(
@@ -17,8 +23,13 @@ module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i8, dense<8>: vec
   // CHECK-NOT: function_scope_index = 1 : i64
   // CHECK-SAME: function_scope_index = 2 : i64
   // CHECK-SAME: llvm.signext
-  // CHECK: cir.alloca "ignored"
-  // CHECK-NOT: cir.parameter_identity
+  // CHECK: %[[HOME:.*]] = cir.alloca "ignored"
+  // CHECK-SAME: cir.abi_ignored_parameter
+  // CHECK-SAME: cir.parameter_identity
+  // CHECK-SAME: function_scope_index = 1 : i64
+  // CHECK-NOT: cir.store
+  // CHECK-NOT: poison
+  // CHECK: cir.call @sink(%[[HOME]])
   // CHECK: cir.return
 
   cir.func @coerced(%a: !s32i {cir.parameter_identity = {owner = "coerced", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}}) -> !s32i attributes {

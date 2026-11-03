@@ -122,11 +122,8 @@ computeNewReturnType(mlir::Type origRetTy, const ArgClassification &retInfo,
   llvm_unreachable("all ArgKind cases handled");
 }
 
-/// Create a typed poison constant to stand in for a value the body of a
-/// function (or the result of a call) still references but whose ABI
-/// classification is Ignore.  Using poison is honest -- the value is
-/// genuinely unused at the ABI boundary -- and avoids a fake alloca+load
-/// pattern that would suggest we have a value when we don't.
+/// Create the existing replacement for an ABI-ignored call result. Ignored
+/// parameter homes are handled separately and never initialized with poison.
 mlir::Value createIgnoredValue(mlir::OpBuilder &builder, mlir::Location loc,
                                mlir::Type ty) {
   return cir::ConstantOp::create(builder, loc, ty, cir::PoisonAttr::get(ty));
@@ -552,12 +549,12 @@ mlir::LogicalResult CIRABIRewriteContext::rewriteFunctionDefinition(
   // isDefinition() (FunctionOpInterface alone does not inherit from
   // CIRGlobalValueInterface).
   cir::FuncOp funcOp = mlir::cast<cir::FuncOp>(funcOpInterface);
-  // Native declaration-bearing definitions must retain the producer's exact
+  // Native declaration-bearing functions must retain the producer's exact
   // association before any ABI mutation. Handwritten CIR without AST identity
   // remains usable by the standalone lowering tools.
   auto owner =
       funcOp->getAttrOfType<mlir::StringAttr>("ast_decl_linkage_name");
-  if (owner && funcOp.isDefinition()) {
+  if (owner) {
     using IdentityKey = std::tuple<StringRef, StringRef, int64_t, int64_t>;
     SmallVector<IdentityKey, 8> seen;
     for (unsigned i = 0; i < funcOp.getNumArguments(); ++i) {
@@ -686,40 +683,56 @@ mlir::LogicalResult CIRABIRewriteContext::rewriteFunctionDefinition(
 
       mlir::Block &entry = body.front();
 
-      // For each Ignored argument: drop the block argument and, if the
-      // body still references it, replace those uses with a poison
-      // constant.  Ignore classifications mean the value is empty / not
-      // passed at the ABI level, so any remaining uses are vacuous;
-      // poison says exactly that.  Iterate in reverse so that earlier
-      // indices stay stable as later ones are erased.
-      SmallVector<mlir::Attribute, 4> ignoredIdentities;
+      // Ignore removes the physical argument, not its source declaration or
+      // addressable aggregate home. Classic CodeGen leaves that storage
+      // uninitialized. Only CIRGen's authenticated initialization store may
+      // be erased; arbitrary value uses cannot be replaced with poison.
       for (int argInfoIdx = static_cast<int>(fc.argInfos.size()) - 1;
            argInfoIdx >= 0; --argInfoIdx) {
         if (fc.argInfos[argInfoIdx].kind != ArgKind::Ignore)
           continue;
-        if (auto identity = funcOp.getArgAttrOfType<mlir::DictionaryAttr>(
-                argInfoIdx, "cir.parameter_identity"))
-          ignoredIdentities.push_back(identity);
+        auto identity = funcOp.getArgAttrOfType<mlir::DictionaryAttr>(
+            argInfoIdx, "cir.parameter_identity");
         unsigned blockIdx = static_cast<unsigned>(argInfoIdx) + hasSRet;
         if (blockIdx >= entry.getNumArguments())
-          continue;
+          return funcOp.emitOpError() << "missing ignored argument " << argInfoIdx;
         mlir::BlockArgument arg = entry.getArgument(blockIdx);
-        if (!arg.use_empty()) {
-          builder.setInsertionPointToStart(&entry);
-          mlir::Value poison =
-              createIgnoredValue(builder, funcOp.getLoc(), arg.getType());
-          arg.replaceAllUsesWith(poison);
+        cir::AllocaOp home;
+        bool duplicateHome = false;
+        if (identity)
+          funcOp.walk([&](cir::AllocaOp candidate) {
+            if (candidate->getAttr("cir.parameter_identity") != identity)
+              return;
+            if (home)
+              duplicateHome = true;
+            home = candidate;
+          });
+        if (duplicateHome)
+          return funcOp.emitOpError()
+                 << "duplicate ignored parameter homes at argument " << argInfoIdx;
+        bool aggregate = mlir::isa<cir::StructType, cir::ArrayType>(arg.getType());
+        if (home && !aggregate)
+          return funcOp.emitOpError()
+                 << "unsupported non-aggregate ignored parameter home at argument "
+                 << argInfoIdx;
+        cir::StoreOp initialization;
+        for (mlir::Operation *user : arg.getUsers()) {
+          auto store = mlir::dyn_cast<cir::StoreOp>(user);
+          if (!aggregate || !home || !store || initialization ||
+              store.getValue() != arg || store.getAddr() != home.getResult() ||
+              store->getBlock() != &entry ||
+              store->getAttr("cir.parameter_initialization") != identity)
+            return funcOp.emitOpError()
+                   << "unsupported use of ignored parameter at argument "
+                   << argInfoIdx;
+          initialization = store;
         }
+        if (initialization)
+          initialization.erase();
+        if (home)
+          home->setAttr("cir.abi_ignored_parameter", builder.getUnitAttr());
         entry.eraseArgument(blockIdx);
       }
-      // An ABI-ignored parameter has no entry binder. Its former home is
-      // ordinary local storage, not an alternative route to recover a binder.
-      if (!ignoredIdentities.empty())
-        funcOp.walk([&](cir::AllocaOp home) {
-          if (llvm::is_contained(
-                  ignoredIdentities, home->getAttr("cir.parameter_identity")))
-            home->removeAttr("cir.parameter_identity");
-        });
     }
 
     // When the return is classified Ignore but the original function had
