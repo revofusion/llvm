@@ -186,24 +186,8 @@ mlir::Type LowerItaniumCXXABI::lowerDataMemberType(
 
 mlir::Type LowerItaniumCXXABI::lowerMethodType(
     cir::MethodType type, const mlir::TypeConverter &typeConverter) const {
-  // Itanium C++ ABI 2.3.2:
-  //    In all representations, the basic ABI properties of member function
-  //    pointer types are those of the following class, where fnptr_t is the
-  //    appropriate function-pointer type for a member function of this type:
-  //
-  //    struct {
-  //      fnptr_t ptr;
-  //      ptrdiff_t adj;
-  //    };
-
-  cir::IntType functionPointerCIRTy = getFunctionPointerCIRTy(lm);
-  cir::IntType ptrdiffCIRTy = getPtrDiffCIRTy(lm);
-
-  // The first component is the target's function-pointer representation;
-  // only the this-adjustment uses ptrdiff_t.
-  return cir::StructType::get(
-      type.getContext(), {functionPointerCIRTy, ptrdiffCIRTy},
-      /*packed=*/false, /*padded=*/false, /*is_class=*/false);
+  return cir::getItaniumMethodPointerStorageType(*type.getContext(),
+                                                lm.getTarget());
 }
 
 mlir::DictionaryAttr LowerItaniumCXXABI::getMethodValueABI(

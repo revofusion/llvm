@@ -19,6 +19,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Support/LLVM.h"
 #include "clang/Basic/AddressSpaces.h"
+#include "clang/Basic/TargetInfo.h"
 #include "clang/CIR/Dialect/IR/CIRAttrs.h"
 #include "clang/CIR/Dialect/IR/CIRDialect.h"
 #include "clang/CIR/Dialect/IR/CIROpsEnums.h"
@@ -34,6 +35,22 @@
 //===----------------------------------------------------------------------===//
 // CIR Helpers
 //===----------------------------------------------------------------------===//
+cir::StructType cir::getItaniumMethodPointerStorageType(
+    mlir::MLIRContext &context, const clang::TargetInfo &target) {
+  // Itanium C++ ABI 2.3.2: { fnptr_t ptr; ptrdiff_t adj; }. Only the
+  // adjustment uses ptrdiff_t; the function component uses the unsigned
+  // representation of a default-address-space function pointer.
+  const auto ptrdiff = target.getPtrDiffType(clang::LangAS::Default);
+  const auto functionPointer = cir::IntType::get(
+      &context, target.getPointerWidth(clang::LangAS::Default),
+      /*isSigned=*/false);
+  const auto adjustment = cir::IntType::get(
+      &context, target.getTypeWidth(ptrdiff), target.isTypeSigned(ptrdiff));
+  return cir::StructType::get(
+      &context, {functionPointer, adjustment},
+      /*packed=*/false, /*padded=*/false, /*is_class=*/false);
+}
+
 bool cir::isSized(mlir::Type ty) {
   if (auto sizedTy = mlir::dyn_cast<cir::SizedTypeInterface>(ty))
     return sizedTy.isSized();

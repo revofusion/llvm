@@ -24,6 +24,10 @@
 #include "clang/CIR/Dialect/IR/CIROpsEnums.h"
 #include "clang/CIR/Interfaces/CIRTypeInterfaces.h"
 
+namespace clang {
+class TargetInfo;
+}
+
 namespace cir {
 
 namespace detail {
@@ -80,6 +84,11 @@ namespace cir {
 #include "clang/CIR/Dialect/IR/CIROpsTypes.h.inc"
 
 namespace cir {
+
+/// Exact physical representation used by Itanium member-function-pointer
+/// lowering. This describes storage, not the erased member class/signature.
+StructType getItaniumMethodPointerStorageType(mlir::MLIRContext &context,
+                                            const clang::TargetInfo &target);
 
 /// C++ view class that accepts both !cir.struct and !cir.union types.
 ///
