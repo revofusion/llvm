@@ -5,12 +5,12 @@
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DSTATIC_USER %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DDIFFERENT_BUILTINS %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 
-// Source identity must come from the library declaration, including its actual
-// named ParmVarDecl, even if the prefixed builtin created the native op first.
+// In C, builtin lookup synthesizes the canonical library declaration before
+// merging the named redeclaration. Its actual unnamed parameter has no USR.
+// Check that exact canonical association in either arrival order, not the
+// named parameter of the later redeclaration.
 // LIBRARY: cir.func{{.*}} @strlen(
-// LIBRARY-SAME: function_scope_depth = 0 : i64, function_scope_index = 0 : i64
-// LIBRARY-SAME: source_anchor = "{{[^"]*}}library_parameter"
-// LIBRARY-SAME: owner = "strlen", role = "source"
+// LIBRARY-SAME: cir.parameter_identity = {declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}, owner = "strlen", role = "source"}
 // LIBRARY-SAME: ast_decl_linkage_name = "strlen"
 // LIBRARY-SAME: ast_decl_usr = "c:@F@strlen"
 // LIBRARY-SAME: cir.return_slot_identity = {owner = "strlen", role = "return_slot"}

@@ -121,6 +121,15 @@ builtin attributes and eligibility checks, and exact native function type at
 the owner-upgrade boundary. C++ regressions exercise both arrival orders in
 separate translation units.
 
+The C and C++ fixtures intentionally differ in parameter-anchor expectations.
+``Sema::LookupBuiltin`` lazily creates predefined library declarations in C,
+including redeclaration lookup, but not in C++. In C the library's canonical
+parameter is therefore the unnamed implicit ``ParmVarDecl`` with depth zero,
+index zero and no USR, even when a later redeclaration names its parameter.
+The C fixture checks that exact dictionary; the C++ fixture checks the named
+canonical parameter's anchor. Neither substitutes the most recent declaration
+to obtain an anchor.
+
 Structural Fix Gate: Sema prototype coordinates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
