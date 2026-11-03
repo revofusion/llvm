@@ -111,6 +111,16 @@ the builtin's own implicit declaration remains the owner:
 prototype indices. Unrelated canonical declarations, absent builtin attributes,
 and mismatched types retain the strict collision refusal.
 
+Compatibility follows Sema's builtin-attribute admission:
+``hasSameFunctionTypeIgnoringExceptionSpec``. In C++17 and later, a prefixed
+builtin can have a ``noexcept`` function type while an explicit ``extern "C"``
+library declaration carries only ``NoThrowAttr``. Requiring identical exception
+specifications would reject a relation Sema has already authenticated. Ignore
+only that source-type distinction; retain the generated alias edge, canonical
+builtin attributes and eligibility checks, and exact native function type at
+the owner-upgrade boundary. C++ regressions exercise both arrival orders in
+separate translation units.
+
 Structural Fix Gate: Sema prototype coordinates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

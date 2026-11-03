@@ -7709,7 +7709,8 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
             previousBuiltin->getID() && incomingBuiltin->getID() &&
             previous->getBuiltinID() == previousBuiltin->getID() &&
             incoming->getBuiltinID() == incomingBuiltin->getID() &&
-            getASTContext().hasSameType(previous->getType(), incoming->getType());
+            getASTContext().hasSameFunctionTypeIgnoringExceptionSpec(
+                previous->getType(), incoming->getType());
         if (compatible &&
             getASTContext().BuiltinInfo.getLibraryAlias(
                 previousBuiltin->getID()) == incomingBuiltin->getID()) {
