@@ -2557,6 +2557,11 @@ CIRGenCallee CIRGenFunction::emitDirectCallee(const GlobalDecl &gd) {
         clone = cir::FuncOp::create(builder, calleeFunc.getLoc(), fdInlineName,
                                     calleeFunc.getFunctionType());
         cgm.insertGlobalSymbol(clone);
+        // The call can create this declaration before generateCode emits its
+        // body. Publish the exact originating declaration now, just as for a
+        // clone first created by body emission.
+        cgm.setCIRFunctionAttributes(
+            gd, getTypes().arrangeGlobalDeclaration(gd), clone, /*isThunk=*/false);
         clone.setLinkageAttr(cir::GlobalLinkageKindAttr::get(
             &cgm.getMLIRContext(), cir::GlobalLinkageKind::InternalLinkage));
         clone.setSymVisibility("private");

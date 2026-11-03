@@ -71,15 +71,22 @@ bound to its exact originating ``GlobalDecl`` and ``FunctionArgList``. CIRGen
 owns that association when it creates the function; consumers cannot recover it
 from a private symbol suffix or a thunk mangling.
 
-The inline builtin body producer created a fresh ``FuncOp`` without installing
-the source-owned function attributes before its prolog. Thunk attribute emission
-explicitly skipped argument-list construction and identity publication, so
-declaration-only thunks reached producer validation without identities. Install
-the ordinary function attributes on the builtin clone before generating its
-body, and publish the actual argument-list association for thunk declarations
+Both inline builtin producers create a fresh ``FuncOp``: ``generateCode`` when
+emitting the body, and ``emitDirectCallee`` when a call first needs a forward
+declaration. The latter is reused by body emission, which skips its creation
+branch. Installing attributes only in that branch therefore leaves call-created
+clones without their owner at the prolog. Each creation site must publish the
+ordinary function attributes from its actual ``GlobalDecl`` immediately; body
+emission must not recover a missing declaration association.
+
+Thunk attribute emission explicitly skipped argument-list construction and
+identity publication, so thunk declarations reached producer validation without
+identities. Publish the actual argument-list association for thunk declarations
 as well as ordinary declarations. Preserve the originating ABI endpoint rather
 than substituting the emitted clone or thunk symbol. Missing associations and
-duplicate declaration coordinates remain errors.
+duplicate declaration coordinates remain errors. The asm-label inline builtin
+fixture exercises the call-created forward declaration and its later body,
+including parameter-home and return identities.
 
 Structural Fix Gate: Sema prototype coordinates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
