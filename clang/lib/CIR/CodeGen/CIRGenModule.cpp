@@ -7697,24 +7697,37 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
 
   if (const auto *fd = cast_or_null<FunctionDecl>(d)) {
     if (!isThunk) {
+      const auto *incoming = fd->getCanonicalDecl();
+      const auto *actualBuiltin = fd->getAttr<BuiltinAttr>();
+      const auto *incomingBuiltin = incoming->getAttr<BuiltinAttr>();
+      const unsigned incomingBuiltinID =
+          actualBuiltin && incomingBuiltin && actualBuiltin->getID() &&
+                  fd->getBuiltinID() == actualBuiltin->getID() &&
+                  actualBuiltin->getID() == incomingBuiltin->getID() &&
+                  incoming->getBuiltinID() == incomingBuiltin->getID() &&
+                  getASTContext().hasSameFunctionTypeIgnoringExceptionSpec(
+                      fd->getType(), incoming->getType())
+              ? actualBuiltin->getID()
+              : 0;
       auto [owner, inserted] = parameterIdentityOwners.try_emplace(
-          mangledName, fd->getCanonicalDecl());
-      if (!inserted && owner->second != fd->getCanonicalDecl()) {
-        const auto *previous = owner->second;
-        const auto *incoming = fd->getCanonicalDecl();
+          mangledName, ParameterIdentityOwner{incoming, incomingBuiltinID});
+      if (!inserted && owner->second.declaration == incoming) {
+        // Canonicalization must not erase an ineligible actual redeclaration.
+        if (!incomingBuiltinID)
+          owner->second.builtinID = 0;
+      } else if (!inserted) {
+        const auto *previous = owner->second.declaration;
         const auto *previousBuiltin = previous->getAttr<BuiltinAttr>();
-        const auto *incomingBuiltin = incoming->getAttr<BuiltinAttr>();
         const bool compatible =
-            previousBuiltin && incomingBuiltin &&
-            previousBuiltin->getID() && incomingBuiltin->getID() &&
+            owner->second.builtinID && incomingBuiltinID && previousBuiltin &&
+            previousBuiltin->getID() == owner->second.builtinID &&
             previous->getBuiltinID() == previousBuiltin->getID() &&
-            incoming->getBuiltinID() == incomingBuiltin->getID() &&
             getASTContext().hasSameFunctionTypeIgnoringExceptionSpec(
                 previous->getType(), incoming->getType());
         if (compatible &&
             getASTContext().BuiltinInfo.getLibraryAlias(
                 previousBuiltin->getID()) == incomingBuiltin->getID()) {
-          owner->second = incoming;
+          owner->second = ParameterIdentityOwner{incoming, incomingBuiltinID};
           upgradeParameterOwner = true;
         } else if (compatible &&
                    getASTContext().BuiltinInfo.getLibraryAlias(

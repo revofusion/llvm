@@ -130,6 +130,17 @@ The C fixture checks that exact dictionary; the C++ fixture checks the named
 canonical parameter's anchor. Neither substitutes the most recent declaration
 to obtain an anchor.
 
+Owner registration must also retain the actual redeclaration's Sema eligibility.
+In C an incompatible library redeclaration can lack ``BuiltinAttr`` while its
+implicit canonical predecessor still has the valid builtin type and attribute.
+Canonicalizing before checking that actual declaration loses the refusal.
+Record the authenticated builtin ID alongside the canonical owner only when
+both declarations agree and the actual type satisfies Sema's compatibility
+rule. A registered ineligible redeclaration clears that authority for the
+endpoint; a later ordinary redeclaration cannot restore it. Both arrival
+orders of the incompatible-library case must reach the canonical-collision
+refusal, not attempt an owner upgrade and fail only on native function type.
+
 Structural Fix Gate: Sema prototype coordinates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

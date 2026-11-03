@@ -2,6 +2,7 @@
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DLIBRARY_FIRST %s -o - | FileCheck %s --check-prefix=LIBRARY
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBUILTIN_ONLY %s -o - | FileCheck %s --check-prefix=BUILTIN
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBAD_TYPE %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBAD_TYPE -DLIBRARY_FIRST %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DSTATIC_USER %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DDIFFERENT_BUILTINS %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 
@@ -28,8 +29,13 @@ typedef __SIZE_TYPE__ size_type;
 #if defined(BAD_TYPE)
 // Sema removes builtin authority from this incompatible library declaration.
 extern double strlen(double);
-size_type call_builtin(const char *value) { return __builtin_strlen(value); }
+#ifdef LIBRARY_FIRST
 double call_user(double value) { return strlen(value); }
+#endif
+size_type call_builtin(const char *value) { return __builtin_strlen(value); }
+#ifndef LIBRARY_FIRST
+double call_user(double value) { return strlen(value); }
+#endif
 #elif defined(STATIC_USER)
 // A matching spelling and type on a user function are not builtin authority.
 static size_type strlen(const char *value) { return value != 0; }

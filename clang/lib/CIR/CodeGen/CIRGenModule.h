@@ -538,7 +538,12 @@ public:
   /// Exact canonical declarations claiming a parameter-identity ABI endpoint.
   /// Only an explicit builtin-table alias edge can merge distinct declarations;
   /// the library canonical declaration then owns the endpoint.
-  llvm::StringMap<const FunctionDecl *> parameterIdentityOwners;
+  struct ParameterIdentityOwner {
+    const FunctionDecl *declaration;
+    // Zero if any registered actual redeclaration lacks builtin authority.
+    unsigned builtinID;
+  };
+  llvm::StringMap<ParameterIdentityOwner> parameterIdentityOwners;
 
   mlir::Operation *getGlobalValue(llvm::StringRef ref);
 
