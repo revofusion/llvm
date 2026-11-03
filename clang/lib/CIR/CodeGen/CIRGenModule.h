@@ -297,7 +297,6 @@ private:
       specializationIdentityDeclByOperation;
   void refreshExactRecordOperationIdentities();
 
-  llvm::DenseSet<clang::GlobalDecl> diagnosedConflictingDefinitions;
 
   /// -------
   /// Annotations
@@ -535,6 +534,10 @@ public:
   /// Cache for O(1) symbol lookups by name, replacing the O(N) linear scan
   /// in SymbolTable::lookupSymbolIn that getGlobalValue used previously.
   llvm::StringMap<mlir::Operation *> symbolLookupCache;
+
+  /// Exact canonical declarations claiming a parameter-identity ABI endpoint.
+  /// Distinct declarations with colliding manglings are not interchangeable.
+  llvm::StringMap<const FunctionDecl *> parameterIdentityOwners;
 
   mlir::Operation *getGlobalValue(llvm::StringRef ref);
 

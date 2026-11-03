@@ -551,6 +551,52 @@ mlir::LogicalResult CIRABIRewriteContext::rewriteFunctionDefinition(
   // isDefinition() (FunctionOpInterface alone does not inherit from
   // CIRGlobalValueInterface).
   cir::FuncOp funcOp = mlir::cast<cir::FuncOp>(funcOpInterface);
+  // Native declaration-bearing definitions must retain the producer's exact
+  // association before any ABI mutation. Handwritten CIR without AST identity
+  // remains usable by the standalone lowering tools.
+  auto owner =
+      funcOp->getAttrOfType<mlir::StringAttr>("ast_decl_linkage_name");
+  if (owner && funcOp.isDefinition()) {
+    SmallVector<mlir::Attribute> seen;
+    for (unsigned i = 0; i < funcOp.getNumArguments(); ++i) {
+      auto identity = funcOp.getArgAttrOfType<mlir::DictionaryAttr>(
+          i, "cir.parameter_identity");
+      if (!identity || owner.getValue().empty() ||
+          identity.getAs<mlir::StringAttr>("owner") != owner)
+        return funcOp.emitOpError()
+               << "missing or mismatched native parameter identity at argument " << i;
+      auto declaration = identity.getAs<mlir::DictionaryAttr>("declaration");
+      auto role = identity.getAs<mlir::StringAttr>("role");
+      if (!role)
+        return funcOp.emitOpError()
+               << "missing native parameter role at argument " << i;
+      bool hasDeclaration =
+          role.getValue() == "source" || role.getValue() == "pass_object_size";
+      bool isImplicit = role.getValue() == "implicit_object" ||
+                        role.getValue() == "virtual_base" ||
+                        role.getValue() == "return_slot";
+      if ((!hasDeclaration && !isImplicit) ||
+          hasDeclaration != static_cast<bool>(declaration) ||
+          identity.get("component"))
+        return funcOp.emitOpError()
+               << "unsupported native parameter identity shape at argument " << i;
+      if (declaration) {
+        auto depth = declaration.getAs<mlir::IntegerAttr>("function_scope_depth");
+        auto index = declaration.getAs<mlir::IntegerAttr>("function_scope_index");
+        if (!depth || !index || depth.getInt() < 0 || index.getInt() < 0)
+          return funcOp.emitOpError()
+                 << "invalid native parameter declaration at argument " << i;
+        mlir::NamedAttrList key(declaration);
+        key.set("role", identity.get("role"));
+        key.erase("source_anchor");
+        auto tuple = key.getDictionary(funcOp.getContext());
+        if (llvm::is_contained(seen, tuple))
+          return funcOp.emitOpError()
+                 << "duplicate native parameter declaration identity at argument " << i;
+        seen.push_back(tuple);
+      }
+    }
+  }
 
   if (!needsRewrite(fc))
     return mlir::success();
@@ -626,10 +672,14 @@ mlir::LogicalResult CIRABIRewriteContext::rewriteFunctionDefinition(
       // passed at the ABI level, so any remaining uses are vacuous;
       // poison says exactly that.  Iterate in reverse so that earlier
       // indices stay stable as later ones are erased.
+      SmallVector<mlir::Attribute, 4> ignoredIdentities;
       for (int argInfoIdx = static_cast<int>(fc.argInfos.size()) - 1;
            argInfoIdx >= 0; --argInfoIdx) {
         if (fc.argInfos[argInfoIdx].kind != ArgKind::Ignore)
           continue;
+        if (auto identity = funcOp.getArgAttrOfType<mlir::DictionaryAttr>(
+                argInfoIdx, "cir.parameter_identity"))
+          ignoredIdentities.push_back(identity);
         unsigned blockIdx = static_cast<unsigned>(argInfoIdx) + hasSRet;
         if (blockIdx >= entry.getNumArguments())
           continue;
@@ -642,6 +692,14 @@ mlir::LogicalResult CIRABIRewriteContext::rewriteFunctionDefinition(
         }
         entry.eraseArgument(blockIdx);
       }
+      // An ABI-ignored parameter has no entry binder. Its former home is
+      // ordinary local storage, not an alternative route to recover a binder.
+      if (!ignoredIdentities.empty())
+        funcOp.walk([&](cir::AllocaOp home) {
+          if (llvm::is_contained(
+                  ignoredIdentities, home->getAttr("cir.parameter_identity")))
+            home->removeAttr("cir.parameter_identity");
+        });
     }
 
     // When the return is classified Ignore but the original function had
@@ -685,6 +743,13 @@ mlir::LogicalResult CIRABIRewriteContext::rewriteFunctionDefinition(
       SmallVector<mlir::NamedAttribute> sretAttrs = buildSretSlotAttrs(
           builder, origRetTy, fc.returnInfo.indirectAlign.value(),
           /*withNoalias=*/funcOp.isDefinition());
+      if (owner) {
+        mlir::NamedAttrList identity;
+        identity.set("owner", owner);
+        identity.set("role", builder.getStringAttr("return_slot"));
+        sretAttrs.push_back(builder.getNamedAttr(
+            "cir.parameter_identity", identity.getDictionary(ctx)));
+      }
       SmallVector<mlir::Attribute> withSret;
       withSret.push_back(mlir::DictionaryAttr::get(ctx, sretAttrs));
       llvm::append_range(withSret, updated);

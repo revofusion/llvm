@@ -1,0 +1,41 @@
+// RUN: split-file %s %t
+// RUN: not cir-opt %t/missing.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=MISSING
+// RUN: not cir-opt %t/duplicate.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=DUPLICATE
+// RUN: not cir-opt %t/split.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=SPLIT
+// RUN: not cir-opt %t/byval.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=BYVAL
+// MISSING: missing or mismatched native parameter identity at argument 0
+// DUPLICATE: duplicate native parameter declaration identity at argument 1
+// SPLIT: Expand at arg 0 not yet implemented in CallConvLowering
+// BYVAL: Indirect at arg 0 not yet implemented in CallConvLowering
+
+//--- missing.cir
+!s32i = !cir.int<s, 32>
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}]}} {
+    cir.return %a : !s32i
+  }
+}
+//--- duplicate.cir
+!s32i = !cir.int<s, 32>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i {cir.parameter_identity = #p}, %b: !s32i {cir.parameter_identity = #p}) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}, {kind = "direct"}]}} {
+    cir.return %a : !s32i
+  }
+}
+//--- split.cir
+!s32i = !cir.int<s, 32>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i {cir.parameter_identity = #p}) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "expand"}]}} {
+    cir.return %a : !s32i
+  }
+}
+//--- byval.cir
+!s32i = !cir.int<s, 32>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i {cir.parameter_identity = #p}) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "indirect", indirect_align = 4}]}} {
+    cir.return %a : !s32i
+  }
+}

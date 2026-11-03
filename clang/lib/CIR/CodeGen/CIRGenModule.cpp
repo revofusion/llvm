@@ -7727,6 +7727,13 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
     addSelectedDeclDependency(gd);
 
   if (const auto *fd = cast_or_null<FunctionDecl>(d)) {
+    if (!isThunk) {
+      auto [owner, inserted] = parameterIdentityOwners.try_emplace(
+          mangledName, fd->getCanonicalDecl());
+      if (!inserted && owner->second != fd->getCanonicalDecl())
+        errorNYI(fd->getSourceRange(),
+                 "parameter identity ABI endpoint claimed by distinct canonical functions");
+    }
     // For the device, mark the function as one that should be emitted.
     if (getLangOpts().OpenMPIsTargetDevice && openMPRuntime &&
         !getOpenMPRuntime().markAsGlobalTarget(gd) && fd->isDefined() &&
@@ -7762,56 +7769,10 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
       setDSOLocal(entry);
     }
 
-    // A selected closure can contain two exact Clang specializations whose
-    // source types are distinct but whose ABI encodings, CIR function types,
-    // and linkage names coincide (for example GNU vector_size and
-    // ext_vector_type). The linker has one body, while analysis must retain
-    // both declaration identities. Merge only that exact ABI-equivalent case;
-    // ordinary conflicting definitions remain diagnosed.
+    // A linkage endpoint has one canonical source owner. The registry above
+    // diagnoses distinct declarations even when their ABI types happen to
+    // coincide; such functions must not merge parameter identities.
     auto fn = cast<cir::FuncOp>(entry);
-    if (isForDefinition && fn && !fn.isDeclaration()) {
-      GlobalDecl otherGd;
-      const bool hasDistinctDefinition =
-          lookupRepresentativeDecl(mangledName, otherGd) &&
-          gd.getCanonicalDecl().getDecl() !=
-              otherGd.getCanonicalDecl().getDecl();
-      bool mergedExactIdentities = false;
-      if (selectedDeclRootMode && hasDistinctDefinition &&
-          fn.getFunctionType() == funcType) {
-        llvm::SmallString<256> incomingUSR;
-        llvm::SmallString<256> existingUSR;
-        if (!clang::index::generateUSRForDecl(
-                gd.getCanonicalDecl().getDecl(), incomingUSR) &&
-            !clang::index::generateUSRForDecl(
-                otherGd.getCanonicalDecl().getDecl(), existingUSR) &&
-            incomingUSR != existingUSR) {
-          llvm::SmallVector<mlir::Attribute, 4> alternatives;
-          auto appendUnique = [&](mlir::StringAttr usr) {
-            if (!llvm::is_contained(alternatives,
-                                    static_cast<mlir::Attribute>(usr)))
-              alternatives.push_back(usr);
-          };
-          if (auto prior = fn->getAttrOfType<mlir::ArrayAttr>(
-                  "ast_decl_usr_alternatives"))
-            for (mlir::Attribute value : prior)
-              appendUnique(mlir::cast<mlir::StringAttr>(value));
-          appendUnique(builder.getStringAttr(existingUSR));
-          appendUnique(builder.getStringAttr(incomingUSR));
-          fn->setAttr("ast_decl_usr_alternatives",
-                      builder.getArrayAttr(alternatives));
-          mergedExactIdentities = true;
-        }
-      }
-      // Check that GD is not yet in DiagnosedConflictingDefinitions to issue
-      // an ordinary source collision only once.
-      if (hasDistinctDefinition && !mergedExactIdentities &&
-          diagnosedConflictingDefinitions.insert(gd).second) {
-        getDiags().Report(d->getLocation(), diag::err_duplicate_mangled_name)
-            << mangledName;
-        getDiags().Report(otherGd.getDecl()->getLocation(),
-                          diag::note_previous_definition);
-      }
-    }
 
     if (fn.getFunctionType() == funcType) {
       if (d && (isa<CXXConstructorDecl>(d) || isa<CXXDestructorDecl>(d)))

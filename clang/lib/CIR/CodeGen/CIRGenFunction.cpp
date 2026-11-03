@@ -21,6 +21,8 @@
 #include "clang/AST/GlobalDecl.h"
 #include "clang/CIR/Dialect/IR/CIRDialect.h"
 #include "clang/CIR/MissingFeatures.h"
+#include "clang/Index/USRGeneration.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/IR/FPEnv.h"
 
@@ -431,10 +433,66 @@ void CIRGenFunction::emitFunctionProlog(const FunctionArgList &args,
     cgm.errorNYI(bodyBeginLoc, "naked function decl");
   }
 
+  auto function = cast<cir::FuncOp>(curFn);
+  auto owner =
+      function->getAttrOfType<mlir::StringAttr>("ast_decl_linkage_name");
+  if (!owner || owner.getValue().empty() ||
+      args.size() != entryBB->getNumArguments()) {
+    cgm.errorNYI(bodyBeginLoc, "parameter identity without exact owner or argument association");
+    return;
+  }
+  mlir::NamedAttrList returnIdentity;
+  returnIdentity.set("owner", owner);
+  returnIdentity.set("role", builder.getStringAttr("return_slot"));
+  if (!function.getFunctionType().hasVoidReturn())
+    function->setAttr("cir.return_slot_identity",
+                      returnIdentity.getDictionary(&getMLIRContext()));
+
+  llvm::SmallDenseSet<std::pair<unsigned, unsigned>, 8> sourceIdentities;
+  llvm::SmallDenseSet<std::pair<unsigned, unsigned>, 8> sizeIdentities;
+  unsigned argumentIndex = 0;
   // Declare all the function arguments in the symbol table.
   for (const auto nameValue : llvm::zip(args, entryBB->getArguments())) {
     const VarDecl *paramVar = std::get<0>(nameValue);
     mlir::Value paramVal = std::get<1>(nameValue);
+    mlir::NamedAttrList identity;
+    identity.set("owner", owner);
+    const auto *parameter = dyn_cast<ParmVarDecl>(paramVar);
+    const bool isSource = parameter != nullptr;
+    if (!parameter)
+      for (const auto &entry : sizeArguments)
+        if (entry.second == paramVar) {
+          parameter = entry.first;
+          break;
+        }
+    if (parameter) {
+      const unsigned depth = parameter->getFunctionScopeDepth();
+      const unsigned index = parameter->getFunctionScopeIndex();
+      auto &identities = isSource ? sourceIdentities : sizeIdentities;
+      if (!identities.insert({depth, index}).second) {
+        cgm.errorNYI(parameter->getSourceRange(), "duplicate parameter declaration identity");
+        return;
+      }
+      mlir::NamedAttrList declaration;
+      declaration.set("function_scope_depth", builder.getI64IntegerAttr(depth));
+      declaration.set("function_scope_index", builder.getI64IntegerAttr(index));
+      llvm::SmallString<128> anchor;
+      if (!clang::index::generateUSRForDecl(parameter, anchor) && !anchor.empty())
+        declaration.set("source_anchor", builder.getStringAttr(anchor));
+      identity.set("role", builder.getStringAttr(
+                               isSource ? "source" : "pass_object_size"));
+      identity.set("declaration", declaration.getDictionary(&getMLIRContext()));
+    } else if (paramVar == cxxabiThisDecl) {
+      identity.set("role", builder.getStringAttr("implicit_object"));
+    } else if (paramVar == cxxStructorImplicitParamDecl) {
+      identity.set("role", builder.getStringAttr("virtual_base"));
+    } else {
+      cgm.errorNYI(paramVar->getSourceRange(), "unclassified implicit parameter identity");
+      return;
+    }
+    auto parameterIdentity = identity.getDictionary(&getMLIRContext());
+    function.setArgAttr(argumentIndex++, "cir.parameter_identity",
+                        parameterIdentity);
     CharUnits alignment = getContext().getDeclAlign(paramVar);
     mlir::Location paramLoc = getLoc(paramVar->getSourceRange());
     paramVal.setLoc(paramLoc);
@@ -443,6 +501,7 @@ void CIRGenFunction::emitFunctionProlog(const FunctionArgList &args,
         emitAlloca(cast<NamedDecl>(paramVar)->getName(),
                    convertTypeForMem(paramVar->getType()), paramLoc, alignment,
                    /*insertIntoFnEntryBlock=*/true);
+    addrVal.getDefiningOp()->setAttr("cir.parameter_identity", parameterIdentity);
     // Parameter homes are compiler-created storage, not AutoVarDecl
     // allocations, so they bypass emitAutoVarAlloca's typed metadata path.
     // Preserve a member-pointer parameter's exact target class on this alloca

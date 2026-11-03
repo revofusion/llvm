@@ -19,6 +19,37 @@ interfaces.  Inputs are high-level function signatures in CIR, FIR, or other
 MLIR dialect.  Outputs are ABI-lowered signatures and call sites.  Lowering
 runs as an MLIR pass in the compilation pipeline.
 
+Native parameter declaration identity
+-------------------------------------
+
+CIRGen attaches ``cir.parameter_identity`` dictionaries to entry arguments at
+the actual ``FunctionArgList``/entry-block association. ``owner`` is the exact
+``ast_decl_linkage_name`` ABI endpoint; distinct canonical instantiated function
+declarations claiming that endpoint are rejected (ordinary redeclarations are
+allowed). ``role`` is ``source``, ``implicit_object``, ``virtual_base``, or
+``pass_object_size``. Source and object-size arguments carry a ``declaration``
+dictionary with Clang's integer ``function_scope_depth`` and
+``function_scope_index`` and an optional USR ``source_anchor``. The anchor is
+evidence, not part of equality. Object-size arguments refer to the actual
+originating parameter and are distinguished by role. Other implicit arguments
+have no declaration. Unknown implicit declarations are errors.
+The parameter home alloca receives the same dictionary directly from that
+association; local shadows never receive it. When Ignore removes an entry
+argument, lowering also removes this binder attribute from its former home,
+which remains ordinary local storage with other metadata unchanged.
+
+Nonvoid definitions also publish ``cir.return_slot_identity`` with owner and
+``return_slot`` role. Indirect-return lowering attaches that role to the new
+sret argument. Direct/coerced and Extend arguments retain their dictionaries;
+Ignore removes the corresponding argument and dictionary together. Definitions
+carrying native AST ownership reject missing, mismatched, or duplicate
+declaration identities before rewriting. Standalone CIR without AST ownership
+does not claim source identity.
+
+Expand/split and indirect-byval arguments remain unsupported and are explicitly
+rejected by argument index and ABI classification, rather than synthesizing
+declaration associations or component offsets.
+
 Design Goals
 ------------
 
