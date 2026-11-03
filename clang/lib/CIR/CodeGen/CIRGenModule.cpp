@@ -7291,7 +7291,7 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
   CIRGenFunction parameterProducer(*this, builder);
   FunctionArgList parameters;
   llvm::SmallVector<mlir::ArrayAttr, 8> argumentSourceTypes;
-  if (emissionFunctionDecl && !isThunk) {
+  if (emissionFunctionDecl) {
     const FunctionDecl *owner = emissionFunctionDecl->getDefinition();
     if (!owner)
       owner = emissionFunctionDecl->getCanonicalDecl();
@@ -7520,7 +7520,7 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
              "parameter source type association mismatch");
     return;
   }
-  if (emissionFunctionDecl && !isThunk &&
+  if (emissionFunctionDecl &&
       !parameterProducer.publishParameterIdentities(
           func, parameters, emissionFunctionDecl->getLocation()))
     return;

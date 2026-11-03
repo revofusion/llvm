@@ -62,6 +62,25 @@ Expand/split and indirect-byval arguments remain unsupported and are explicitly
 rejected by argument index and ABI classification, rather than synthesizing
 declaration associations or component offsets.
 
+Structural Fix Gate: inline builtin clones and thunk declarations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Invariant: every source-owned native function, including a private inline
+builtin body or a declaration-only virtual thunk, carries parameter identities
+bound to its exact originating ``GlobalDecl`` and ``FunctionArgList``. CIRGen
+owns that association when it creates the function; consumers cannot recover it
+from a private symbol suffix or a thunk mangling.
+
+The inline builtin body producer created a fresh ``FuncOp`` without installing
+the source-owned function attributes before its prolog. Thunk attribute emission
+explicitly skipped argument-list construction and identity publication, so
+declaration-only thunks reached producer validation without identities. Install
+the ordinary function attributes on the builtin clone before generating its
+body, and publish the actual argument-list association for thunk declarations
+as well as ordinary declarations. Preserve the originating ABI endpoint rather
+than substituting the emitted clone or thunk symbol. Missing associations and
+duplicate declaration coordinates remain errors.
+
 Structural Fix Gate: Sema prototype coordinates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

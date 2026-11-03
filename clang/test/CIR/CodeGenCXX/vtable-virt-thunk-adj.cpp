@@ -27,7 +27,10 @@ extern constexpr Item items[] = {
 };
 
 // CIR-LABEL: cir.func {{.*}}@_ZTv0_n24_N1CD1Ev
+// CIR-SAME: owner = "_ZN1CD1Ev", role = "implicit_object"
+// CIR-SAME: ast_decl_linkage_name = "_ZN1CD1Ev"
 // CIR: %[[THIS:.*]] = cir.alloca "this" {{.*}} init : !cir.ptr<!cir.ptr<!rec_C>>
+// CIR-SAME: cir.parameter_identity = {owner = "_ZN1CD1Ev", role = "implicit_object"}
 // CIR: %[[THIS_LOAD:.*]] = cir.load %[[THIS]] : !cir.ptr<!cir.ptr<!rec_C>>, !cir.ptr<!rec_C>
 // CIR: %[[THIS_CAST:.*]] = cir.cast bitcast %[[THIS_LOAD]] : !cir.ptr<!rec_C> -> !cir.ptr<!u8i>
 // CIR: %[[VTBL_PTR:.*]] = cir.vtable.get_vptr %[[THIS_CAST]] : !cir.ptr<!u8i> -> !cir.ptr<!cir.vptr>
@@ -51,7 +54,10 @@ extern constexpr Item items[] = {
 // LLVM: call void @_ZN1CD1Ev(ptr {{.*}}%[[APPLY_OFFSET]])
 //
 // CIR-LABEL: cir.func {{.*}}@_ZTv0_n24_N1CD0Ev
+// CIR-SAME: owner = "_ZN1CD0Ev", role = "implicit_object"
+// CIR-SAME: ast_decl_linkage_name = "_ZN1CD0Ev"
 // CIR: %[[THIS:.*]] = cir.alloca "this" {{.*}} init : !cir.ptr<!cir.ptr<!rec_C>>
+// CIR-SAME: cir.parameter_identity = {owner = "_ZN1CD0Ev", role = "implicit_object"}
 // CIR: %[[THIS_LOAD:.*]] = cir.load %[[THIS]] : !cir.ptr<!cir.ptr<!rec_C>>, !cir.ptr<!rec_C>
 // CIR: %[[THIS_CAST:.*]] = cir.cast bitcast %[[THIS_LOAD]] : !cir.ptr<!rec_C> -> !cir.ptr<!u8i>
 // CIR: %[[VTBL_PTR:.*]] = cir.vtable.get_vptr %[[THIS_CAST]] : !cir.ptr<!u8i> -> !cir.ptr<!cir.vptr>

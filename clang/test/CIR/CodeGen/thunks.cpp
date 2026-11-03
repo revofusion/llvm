@@ -199,6 +199,9 @@ void C::f(int x, ...) {}
 // CIR: cir.func {{.*}} @_ZN5Test21C1gEv
 
 // CIR: cir.func {{.*}} @_ZThn8_N5Test21C1gEv(%arg0: !cir.ptr<
+// CIR-SAME: owner = "_ZN5Test21C1gEv", role = "implicit_object"
+// CIR-SAME: ast_decl_linkage_name = "_ZN5Test21C1gEv"
+// CIR-SAME: cir.return_slot_identity = {owner = "_ZN5Test21C1gEv", role = "return_slot"}
 // CIR:   %[[T2_THIS:.*]] = cir.load
 // CIR:   %[[T2_CAST:.*]] = cir.cast bitcast %[[T2_THIS]] : !cir.ptr<{{.*}}> -> !cir.ptr<!u8i>
 // CIR:   %[[T2_OFFSET:.*]] = cir.const #cir.int<-8> : !s64i
@@ -237,6 +240,10 @@ void C::f(int x, ...) {}
 
 // The thunk adjusts 'this' by -8 bytes, forwards the int arg, and calls C::g().
 // CIR: cir.func {{.*}} @_ZThn8_N5Test41C1gEi(%arg0: !cir.ptr<
+// CIR-SAME: owner = "_ZN5Test41C1gEi", role = "implicit_object"
+// CIR-SAME: function_scope_depth = 0 : i64, function_scope_index = 0 : i64
+// CIR-SAME: owner = "_ZN5Test41C1gEi", role = "source"
+// CIR-SAME: ast_decl_linkage_name = "_ZN5Test41C1gEi"
 // CIR:   %[[T4_THIS:.*]] = cir.load
 // CIR:   %[[T4_CAST:.*]] = cir.cast bitcast %[[T4_THIS]] : !cir.ptr<{{.*}}> -> !cir.ptr<!u8i>
 // CIR:   %[[T4_OFFSET:.*]] = cir.const #cir.int<-8> : !s64i

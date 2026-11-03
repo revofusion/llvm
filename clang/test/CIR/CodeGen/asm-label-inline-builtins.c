@@ -1,5 +1,6 @@
 // RUN: %clang_cc1 -triple x86_64 -fclangir -emit-cir -disable-llvm-passes -o %t-cir.cir %s
 // RUN: FileCheck --input-file=%t-cir.cir %s --check-prefix=CIR
+// RUN: FileCheck --input-file=%t-cir.cir %s --check-prefix=IDENTITY
 // RUN: %clang_cc1 -triple x86_64 -fclangir -emit-llvm -disable-llvm-passes -o %t-cir.ll %s
 // RUN: FileCheck --input-file=%t-cir.ll %s --check-prefix=LLVM
 // RUN: %clang_cc1 -triple x86_64 -emit-llvm -disable-llvm-passes -o %t.ll %s
@@ -8,6 +9,21 @@
 
 // Verifies that clang-generated *.inline carry the same name at call and callee
 // site, in spite of asm labels.
+// The new body must already own its exact declaration/parameter association
+// when CIRGen emits its prolog; the private symbol is not the identity owner.
+// IDENTITY: cir.func{{.*}} @__vprintfieee128.inline(
+// IDENTITY-SAME: function_scope_depth = 0 : i64, function_scope_index = 0 : i64
+// IDENTITY-SAME: owner = "__vprintfieee128", role = "source"
+// IDENTITY-SAME: function_scope_depth = 0 : i64, function_scope_index = 1 : i64
+// IDENTITY-SAME: owner = "__vprintfieee128", role = "source"
+// IDENTITY-SAME: ast_decl_linkage_name = "__vprintfieee128"
+// IDENTITY-SAME: cir.return_slot_identity = {owner = "__vprintfieee128", role = "return_slot"}
+// IDENTITY: cir.alloca "__fmt"
+// IDENTITY-SAME: cir.parameter_identity
+// IDENTITY-SAME: owner = "__vprintfieee128", role = "source"
+// IDENTITY: cir.alloca "__ap"
+// IDENTITY-SAME: cir.parameter_identity
+// IDENTITY-SAME: owner = "__vprintfieee128", role = "source"
 
 typedef struct _IO_FILE FILE;
 extern FILE *stdout;

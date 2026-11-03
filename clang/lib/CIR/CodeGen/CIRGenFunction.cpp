@@ -815,6 +815,11 @@ cir::FuncOp CIRGenFunction::generateCode(clang::GlobalDecl gd, cir::FuncOp fn,
       clone = cir::FuncOp::create(builder, fn.getLoc(), fdInlineName,
                                   fn.getFunctionType());
       cgm.insertGlobalSymbol(clone);
+      // This is a new native function, not an operation clone. Publish its
+      // originating declaration and argument association before the prolog
+      // consumes them; the private symbol is not the source ABI owner.
+      cgm.setCIRFunctionAttributes(
+          gd, getTypes().arrangeGlobalDeclaration(gd), clone, /*isThunk=*/false);
       clone.setLinkage(cir::GlobalLinkageKind::InternalLinkage);
       clone.setSymVisibility("private");
       clone.setInlineKind(cir::InlineKind::AlwaysInline);
