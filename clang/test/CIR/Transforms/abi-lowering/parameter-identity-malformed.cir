@@ -1,0 +1,62 @@
+// RUN: split-file %s %t
+// RUN: not cir-opt %t/unsigned.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=INTEGER
+// RUN: not cir-opt %t/index.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=INTEGER
+// RUN: not cir-opt %t/wide.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=INTEGER
+// RUN: not cir-opt %t/extra-declaration.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=DECL-FIELD
+// RUN: not cir-opt %t/extra-identity.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=IDENTITY-FIELD
+// RUN: not cir-opt %t/anchor-duplicate.cir -cir-call-conv-lowering="classification-attr=test_classify" 2>&1 | FileCheck %s --check-prefix=DUPLICATE
+// INTEGER: invalid native parameter declaration at argument 0
+// DECL-FIELD: unknown native parameter declaration field at argument 1
+// IDENTITY-FIELD: unknown native parameter identity field at argument 0
+// DUPLICATE: duplicate native parameter declaration identity at argument 1
+
+//--- unsigned.cir
+!s32i = !cir.int<s, 32>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : ui64, function_scope_index = 0 : i64}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i {cir.parameter_identity = #p}) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}]}} {
+    cir.return %a : !s32i
+  }
+}
+//--- index.cir
+!s32i = !cir.int<s, 32>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : index}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i {cir.parameter_identity = #p}) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}]}} {
+    cir.return %a : !s32i
+  }
+}
+//--- wide.cir
+!s32i = !cir.int<s, 32>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 18446744073709551616 : i128}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i {cir.parameter_identity = #p}) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}]}} {
+    cir.return %a : !s32i
+  }
+}
+//--- extra-declaration.cir
+!s32i = !cir.int<s, 32>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}
+#q = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64, extra = 1 : i64}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i {cir.parameter_identity = #p}, %b: !s32i {cir.parameter_identity = #q}) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}, {kind = "direct"}]}} {
+    cir.return %a : !s32i
+  }
+}
+//--- extra-identity.cir
+!s32i = !cir.int<s, 32>
+#p = {owner = "f", role = "source", extra = true, declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i {cir.parameter_identity = #p}) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}]}} {
+    cir.return %a : !s32i
+  }
+}
+//--- anchor-duplicate.cir
+!s32i = !cir.int<s, 32>
+#p = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64, source_anchor = "first"}}
+#q = {owner = "f", role = "source", declaration = {function_scope_depth = 0 : i64, function_scope_index = 0 : i64, source_anchor = "second"}}
+module attributes {dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i32, dense<32>: vector<2xi64>>>} {
+  cir.func @f(%a: !s32i {cir.parameter_identity = #p}, %b: !s32i {cir.parameter_identity = #q}) -> !s32i attributes {ast_decl_linkage_name = "f", test_classify = {return = {kind = "direct"}, args = [{kind = "direct"}, {kind = "direct"}]}} {
+    cir.return %a : !s32i
+  }
+}

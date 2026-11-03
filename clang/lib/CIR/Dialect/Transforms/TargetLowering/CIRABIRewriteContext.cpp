@@ -11,6 +11,7 @@
 #include "mlir/IR/Dominance.h"
 #include "clang/CIR/Dialect/IR/CIRAttrs.h"
 #include "clang/CIR/Dialect/IR/CIRTypes.h"
+#include <tuple>
 
 using namespace cir;
 using namespace mlir;
@@ -557,7 +558,8 @@ mlir::LogicalResult CIRABIRewriteContext::rewriteFunctionDefinition(
   auto owner =
       funcOp->getAttrOfType<mlir::StringAttr>("ast_decl_linkage_name");
   if (owner && funcOp.isDefinition()) {
-    SmallVector<mlir::Attribute> seen;
+    using IdentityKey = std::tuple<StringRef, StringRef, int64_t, int64_t>;
+    SmallVector<IdentityKey, 8> seen;
     for (unsigned i = 0; i < funcOp.getNumArguments(); ++i) {
       auto identity = funcOp.getArgAttrOfType<mlir::DictionaryAttr>(
           i, "cir.parameter_identity");
@@ -565,6 +567,11 @@ mlir::LogicalResult CIRABIRewriteContext::rewriteFunctionDefinition(
           identity.getAs<mlir::StringAttr>("owner") != owner)
         return funcOp.emitOpError()
                << "missing or mismatched native parameter identity at argument " << i;
+      for (mlir::NamedAttribute field : identity)
+        if (field.getName() != "owner" && field.getName() != "role" &&
+            field.getName() != "declaration")
+          return funcOp.emitOpError()
+                 << "unknown native parameter identity field at argument " << i;
       auto declaration = identity.getAs<mlir::DictionaryAttr>("declaration");
       auto role = identity.getAs<mlir::StringAttr>("role");
       if (!role)
@@ -577,24 +584,37 @@ mlir::LogicalResult CIRABIRewriteContext::rewriteFunctionDefinition(
                         role.getValue() == "return_slot";
       if ((!hasDeclaration && !isImplicit) ||
           hasDeclaration != static_cast<bool>(declaration) ||
-          identity.get("component"))
+          (!hasDeclaration && identity.get("declaration")))
         return funcOp.emitOpError()
                << "unsupported native parameter identity shape at argument " << i;
+      int64_t depthValue = -1;
+      int64_t indexValue = -1;
       if (declaration) {
+        for (mlir::NamedAttribute field : declaration)
+          if (field.getName() != "function_scope_depth" &&
+              field.getName() != "function_scope_index" &&
+              field.getName() != "source_anchor")
+            return funcOp.emitOpError()
+                   << "unknown native parameter declaration field at argument " << i;
+        if (declaration.get("source_anchor") &&
+            !declaration.getAs<mlir::StringAttr>("source_anchor"))
+          return funcOp.emitOpError()
+                 << "invalid native parameter source anchor at argument " << i;
         auto depth = declaration.getAs<mlir::IntegerAttr>("function_scope_depth");
         auto index = declaration.getAs<mlir::IntegerAttr>("function_scope_index");
-        if (!depth || !index || depth.getInt() < 0 || index.getInt() < 0)
+        if (!depth || !index || !depth.getType().isSignlessInteger(64) ||
+            !index.getType().isSignlessInteger(64) ||
+            depth.getInt() < 0 || index.getInt() < 0)
           return funcOp.emitOpError()
                  << "invalid native parameter declaration at argument " << i;
-        mlir::NamedAttrList key(declaration);
-        key.set("role", identity.get("role"));
-        key.erase("source_anchor");
-        auto tuple = key.getDictionary(funcOp.getContext());
-        if (llvm::is_contained(seen, tuple))
-          return funcOp.emitOpError()
-                 << "duplicate native parameter declaration identity at argument " << i;
-        seen.push_back(tuple);
+        depthValue = depth.getInt();
+        indexValue = index.getInt();
       }
+      IdentityKey key{owner.getValue(), role.getValue(), depthValue, indexValue};
+      if (llvm::is_contained(seen, key))
+        return funcOp.emitOpError()
+               << "duplicate native parameter declaration identity at argument " << i;
+      seen.push_back(key);
     }
   }
 

@@ -33,6 +33,9 @@ dictionary with Clang's integer ``function_scope_depth`` and
 evidence, not part of equality. Object-size arguments refer to the actual
 originating parameter and are distinguished by role. Other implicit arguments
 have no declaration. Unknown implicit declarations are errors.
+Depth and index must be nonnegative signless ``i64`` attributes; other integer
+types and unknown dictionary fields are rejected. Equality uses only the
+primitive owner, role, depth, and index values, never dictionary equality.
 The parameter home alloca receives the same dictionary directly from that
 association; local shadows never receive it. When Ignore removes an entry
 argument, lowering also removes this binder attribute from its former home,
