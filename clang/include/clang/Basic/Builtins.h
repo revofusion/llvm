@@ -311,6 +311,10 @@ public:
     return strchr(getAttributesString(ID), 'F') != nullptr;
   }
 
+  /// Return the library builtin ID explicitly paired with a prefixed alias by
+  /// LibBuiltin.AddBuiltinPrefixedAlias, or zero if no such edge exists.
+  unsigned getLibraryAlias(unsigned ID) const;
+
   /// Determines whether this builtin is a predefined libc/libm
   /// function, such as "malloc", where we know the signature a
   /// priori.

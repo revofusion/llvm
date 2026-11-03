@@ -7693,14 +7693,39 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
   const Decl *d = gd.getDecl();
   if (selectedDeclRootMode && d && !isSelectedDeclRoot(gd))
     addSelectedDeclDependency(gd);
+  bool upgradeParameterOwner = false;
 
   if (const auto *fd = cast_or_null<FunctionDecl>(d)) {
     if (!isThunk) {
       auto [owner, inserted] = parameterIdentityOwners.try_emplace(
           mangledName, fd->getCanonicalDecl());
-      if (!inserted && owner->second != fd->getCanonicalDecl())
-        errorNYI(fd->getSourceRange(),
-                 "parameter identity ABI endpoint claimed by distinct canonical functions");
+      if (!inserted && owner->second != fd->getCanonicalDecl()) {
+        const auto *previous = owner->second;
+        const auto *incoming = fd->getCanonicalDecl();
+        const auto *previousBuiltin = previous->getAttr<BuiltinAttr>();
+        const auto *incomingBuiltin = incoming->getAttr<BuiltinAttr>();
+        const bool compatible =
+            previousBuiltin && incomingBuiltin &&
+            previousBuiltin->getID() && incomingBuiltin->getID() &&
+            previous->getBuiltinID() == previousBuiltin->getID() &&
+            incoming->getBuiltinID() == incomingBuiltin->getID() &&
+            getASTContext().hasSameType(previous->getType(), incoming->getType());
+        if (compatible &&
+            getASTContext().BuiltinInfo.getLibraryAlias(
+                previousBuiltin->getID()) == incomingBuiltin->getID()) {
+          owner->second = incoming;
+          upgradeParameterOwner = true;
+        } else if (compatible &&
+                   getASTContext().BuiltinInfo.getLibraryAlias(
+                       incomingBuiltin->getID()) == previousBuiltin->getID()) {
+          // A later alias call must not replace the library's source owner.
+          gd = GlobalDecl(previous);
+          d = previous;
+        } else {
+          errorNYI(fd->getSourceRange(),
+                   "parameter identity ABI endpoint claimed by distinct canonical functions");
+        }
+      }
     }
     // For the device, mark the function as one that should be emitted.
     if (getLangOpts().OpenMPIsTargetDevice && openMPRuntime &&
@@ -7737,10 +7762,18 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
       setDSOLocal(entry);
     }
 
-    // A linkage endpoint has one canonical source owner. The registry above
-    // diagnoses distinct declarations even when their ABI types happen to
-    // coincide; such functions must not merge parameter identities.
+    // Only the generated builtin-to-library edge permits changing a canonical
+    // owner. Republish the complete association, not just its registry entry.
     auto fn = cast<cir::FuncOp>(entry);
+    if (upgradeParameterOwner) {
+      if (!fn.isDeclaration() || fn.getFunctionType() != funcType) {
+        errorNYI(d->getSourceRange(),
+                 "builtin library parameter owner upgrade without an exact declaration");
+      } else {
+        setCIRFunctionAttributes(
+            gd, getTypes().arrangeGlobalDeclaration(gd), fn, isThunk);
+      }
+    }
 
     if (fn.getFunctionType() == funcType) {
       if (d && (isa<CXXConstructorDecl>(d) || isa<CXXDestructorDecl>(d)))

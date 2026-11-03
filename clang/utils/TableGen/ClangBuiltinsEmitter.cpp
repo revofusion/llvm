@@ -57,6 +57,8 @@ struct Builtin {
   std::string Name;
   std::string Type;
   std::string Attributes;
+  // Set only while expanding a LibBuiltin's explicit prefixed-alias edge.
+  std::string LibraryAliasOf;
 
   const Record *BuiltinRecord;
 
@@ -489,10 +491,13 @@ void collectBuiltins(const Record *BuiltinRecord,
         BT = BuiltinType::TargetBuiltin;
       } else if (BuiltinRecord->isSubClassOf("LibBuiltin")) {
         BT = BuiltinType::LibBuiltin;
-        if (BuiltinRecord->getValueAsBit("AddBuiltinPrefixedAlias"))
-          Builtins.push_back(buildBuiltin(
+        if (BuiltinRecord->getValueAsBit("AddBuiltinPrefixedAlias")) {
+          auto Alias = buildBuiltin(
               Substitution, BuiltinRecord,
-              std::string("__builtin_") + FullSpelling, BuiltinType::Builtin));
+              std::string("__builtin_") + FullSpelling, BuiltinType::Builtin);
+          Alias.LibraryAliasOf = FullSpelling;
+          Builtins.push_back(std::move(Alias));
+        }
       }
       Builtins.push_back(
           buildBuiltin(Substitution, BuiltinRecord, FullSpelling, BT));
@@ -567,6 +572,19 @@ void clang::EmitClangBuiltins(const RecordKeeper &Records, raw_ostream &OS) {
   OS << R"c++(
 #endif // GET_BUILTIN_ENUMERATORS
 )c++";
+
+  OS << "\n#ifdef GET_BUILTIN_LIBRARY_ALIASES\n";
+  for (const auto &B : Builtins) {
+    if (B.LibraryAliasOf.empty())
+      continue;
+    StringRef Prefix;
+    if (auto *PrefixRecord =
+            B.BuiltinRecord->getValueAsOptionalDef("RequiredNamePrefix"))
+      Prefix = PrefixRecord->getValueAsString("Spelling");
+    OS << "case Builtin::BI" << Prefix << B.Name << ": return Builtin::BI"
+       << Prefix << B.LibraryAliasOf << ";\n";
+  }
+  OS << "#endif // GET_BUILTIN_LIBRARY_ALIASES\n";
 
   // Emit a string table that can be referenced for these builtins.
   OS << R"c++(

@@ -1,0 +1,58 @@
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %s -o - | FileCheck %s --check-prefix=LIBRARY
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DLIBRARY_FIRST %s -o - | FileCheck %s --check-prefix=LIBRARY
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBUILTIN_ONLY %s -o - | FileCheck %s --check-prefix=BUILTIN
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBAD_TYPE %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DSTATIC_USER %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DDIFFERENT_BUILTINS %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+
+// Source identity must come from the library declaration, including its actual
+// named ParmVarDecl, even if the prefixed builtin created the native op first.
+// LIBRARY: cir.func{{.*}} @strlen(
+// LIBRARY-SAME: function_scope_depth = 0 : i64, function_scope_index = 0 : i64
+// LIBRARY-SAME: source_anchor = "{{[^"]*}}library_parameter"
+// LIBRARY-SAME: owner = "strlen", role = "source"
+// LIBRARY-SAME: ast_decl_linkage_name = "strlen"
+// LIBRARY-SAME: ast_decl_usr = "c:@F@strlen"
+// LIBRARY-SAME: cir.return_slot_identity = {owner = "strlen", role = "return_slot"}
+
+// With no library declaration, keep the real implicit builtin declaration.
+// BUILTIN: cir.func{{.*}} @strlen(
+// BUILTIN-SAME: function_scope_depth = 0 : i64, function_scope_index = 0 : i64
+// BUILTIN-SAME: owner = "__builtin_strlen", role = "source"
+// BUILTIN-SAME: ast_decl_linkage_name = "__builtin_strlen"
+// BUILTIN-SAME: ast_decl_usr = "c:@F@__builtin_strlen"
+// REFUSE: parameter identity ABI endpoint claimed by distinct canonical functions
+
+typedef __SIZE_TYPE__ size_type;
+
+#if defined(BAD_TYPE)
+// Sema removes builtin authority from this incompatible library declaration.
+extern double strlen(double);
+size_type call_builtin(const char *value) { return __builtin_strlen(value); }
+double call_user(double value) { return strlen(value); }
+#elif defined(STATIC_USER)
+// A matching spelling and type on a user function are not builtin authority.
+static size_type strlen(const char *value) { return value != 0; }
+size_type call_builtin(const char *value) { return __builtin_strlen(value); }
+size_type call_user(const char *value) { return strlen(value); }
+#elif defined(DIFFERENT_BUILTINS)
+// Equal signatures and a shared endpoint do not relate different builtin IDs.
+extern size_type strspn(const char *, const char *) __asm__("strcspn");
+size_type call_builtin(const char *value, const char *reject) {
+  return __builtin_strcspn(value, reject);
+}
+size_type call_other(const char *value, const char *accept) {
+  return strspn(value, accept);
+}
+#else
+#ifndef BUILTIN_ONLY
+extern size_type strlen(const char *library_parameter);
+#ifdef LIBRARY_FIRST
+size_type call_library(const char *value) { return strlen(value); }
+#endif
+#endif
+size_type call_builtin(const char *value) { return __builtin_strlen(value); }
+#if !defined(BUILTIN_ONLY) && !defined(LIBRARY_FIRST)
+size_type call_library(const char *value) { return strlen(value); }
+#endif
+#endif

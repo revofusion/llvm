@@ -28,8 +28,9 @@ arguments. Source type and member-pointer metadata use that same association,
 including hidden object-size parameters, never positional offsets.
 ``owner`` is the exact
 ``ast_decl_linkage_name`` ABI endpoint; distinct canonical instantiated function
-declarations claiming that endpoint are rejected (ordinary redeclarations are
-allowed). ``role`` is ``source``, ``implicit_object``, ``virtual_base``, or
+declarations claiming that endpoint are rejected, except for an explicit
+builtin-table alias edge described below (ordinary redeclarations are allowed).
+``role`` is ``source``, ``implicit_object``, ``virtual_base``, or
 ``pass_object_size``. Source and object-size arguments carry a ``declaration``
 dictionary with Clang's integer ``function_scope_depth`` and
 ``function_scope_index`` and an optional USR ``source_anchor``. The anchor is
@@ -87,6 +88,28 @@ than substituting the emitted clone or thunk symbol. Missing associations and
 duplicate declaration coordinates remain errors. The asm-label inline builtin
 fixture exercises the call-created forward declaration and its later body,
 including parameter-home and return identities.
+
+Structural Fix Gate: builtin library aliases
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Invariant: distinct canonical functions may share a parameter owner only when
+the compiler's builtin table explicitly relates the prefixed builtin to the
+library builtin, and both declarations carry the corresponding ``BuiltinAttr``
+IDs and compatible function types. ``LibBuiltin.AddBuiltinPrefixedAlias`` owns
+this relation. Previously TableGen created both IDs without publishing their
+edge, and CIRGen passed the prefixed declaration to the library endpoint. The
+canonical-owner guard then correctly refused the subsequent library declaration.
+
+Publish the ID-to-ID edge directly from that TableGen record. At CIRGen's
+endpoint-owner registry, prefer the actual library canonical declaration in
+either arrival order. Upgrading a builtin-first declaration republishes all
+source and parameter attributes from the library's actual ``FunctionArgList``;
+changing only the registry pointer would leave stale provenance. No declaration
+is synthesized or selected by symbol spelling. Without a library declaration,
+the builtin's own implicit declaration remains the owner:
+``Sema::CreateBuiltin`` already assigns its parameters depth zero and their
+prototype indices. Unrelated canonical declarations, absent builtin attributes,
+and mismatched types retain the strict collision refusal.
 
 Structural Fix Gate: Sema prototype coordinates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

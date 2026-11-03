@@ -43,6 +43,16 @@ static constexpr Builtin::Info BuiltinInfos[] = {
 };
 static_assert(std::size(BuiltinInfos) == NumBuiltins);
 
+unsigned Builtin::Context::getLibraryAlias(unsigned ID) const {
+  switch (ID) {
+#define GET_BUILTIN_LIBRARY_ALIASES
+#include "clang/Basic/Builtins.inc"
+#undef GET_BUILTIN_LIBRARY_ALIASES
+  default:
+    return 0;
+  }
+}
+
 std::pair<const Builtin::InfosShard &, const Builtin::Info &>
 Builtin::Context::getShardAndInfo(unsigned ID) const {
   assert((ID < (Builtin::FirstTSBuiltin + NumTargetBuiltins +

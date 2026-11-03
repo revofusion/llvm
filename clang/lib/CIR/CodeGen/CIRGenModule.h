@@ -536,7 +536,8 @@ public:
   llvm::StringMap<mlir::Operation *> symbolLookupCache;
 
   /// Exact canonical declarations claiming a parameter-identity ABI endpoint.
-  /// Distinct declarations with colliding manglings are not interchangeable.
+  /// Only an explicit builtin-table alias edge can merge distinct declarations;
+  /// the library canonical declaration then owns the endpoint.
   llvm::StringMap<const FunctionDecl *> parameterIdentityOwners;
 
   mlir::Operation *getGlobalValue(llvm::StringRef ref);
