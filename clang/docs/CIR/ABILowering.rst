@@ -62,6 +62,187 @@ Expand/split and indirect-byval arguments remain unsupported and are explicitly
 rejected by argument index and ABI classification, rather than synthesizing
 declaration associations or component offsets.
 
+Structural Fix Gate: Sema prototype coordinates
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Invariant: every ``ParmVarDecl`` that reaches CIRGen carries its actual
+function-prototype depth and index. Sema owns those coordinates, including
+compiler-created declarations. CIRGen consumes them and refuses duplicate
+identities; it must not reconstruct a missing coordinate from names, locations,
+or the later ABI argument order.
+
+The first lossy producer is a Sema declaration constructor that creates
+parameters without assigning scope information. In particular,
+``DeclareGlobalAllocationFunction`` creates multiple implicit parameters with
+unset coordinates. ``FunctionDecl::setParams`` only installs the pointer array;
+it does not assign those coordinates. This breaks ordinary C++ deletion when
+the implicit sized/aligned deallocation declarations reach CIRGen.
+
+The existing owner convention is ``Sema::CreateBuiltin`` in ``SemaDecl.cpp``:
+its parameter-construction loop calls ``parm->setScopeInfo(0, i)`` before adding
+the parameter to its function. Apply that same convention at each reachable
+implicit Sema producer, preserving copied coordinates for transformed source
+parameters. Keep the CIRGen duplicate-identity refusal unchanged. Inventory
+every ``ParmVarDecl::Create`` site in ``clang/lib/Sema`` by producer and reachable
+declaration class; a language mode is not an exclusion without a CIRGen
+boundary proving it cannot reach parameter publication.
+
+The complete direct-construction inventory below uses line numbers from
+``65a55400cf7b8f78b5c283172c9a2e25ad0e4c3a``. ``Set`` means the producer or
+its mandatory caller already assigns coordinates. ``Fix`` means this change
+repairs a reachable producer. ``Excluded`` cites a current emission boundary,
+not an assumption about the language mode.
+
+.. list-table:: All 35 Sema ``ParmVarDecl::Create`` sites
+   :header-rows: 1
+
+   * - File and original line
+     - Producer
+     - Classification
+   * - SemaDecl.cpp:2436
+     - CreateBuiltin
+     - Set: ``(0, i)`` at 2439.
+   * - SemaDecl.cpp:4408
+     - Builtin prototype redeclaration
+     - Set: ``(0, Params.size())`` at 4411.
+   * - SemaDecl.cpp:15820
+     - BuildParmVarDeclForTypedef
+     - Set by callers; missing reachable instantiation caller fixed below.
+   * - SemaDecl.cpp:15914
+     - CheckParameter
+     - Set by parsed, instantiated, or ObjC callers described below.
+   * - SemaDeclCXX.cpp:14479
+     - findInheritingConstructor
+     - Set: ``(0, I)`` at 14482.
+   * - SemaDeclCXX.cpp:15267
+     - DeclareImplicitCopyAssignment
+     - Fix: sole prototype parameter ``(0, 0)``.
+   * - SemaDeclCXX.cpp:15621
+     - DeclareImplicitMoveAssignment
+     - Fix: sole prototype parameter ``(0, 0)``.
+   * - SemaDeclCXX.cpp:16031
+     - DeclareImplicitCopyConstructor
+     - Fix: sole prototype parameter ``(0, 0)``.
+   * - SemaDeclCXX.cpp:16167
+     - DeclareImplicitMoveConstructor
+     - Fix: sole prototype parameter ``(0, 0)``.
+   * - SemaExpr.cpp:6583
+     - Overloaded builtin declaration
+     - Set: ``(0, i)`` at 6586.
+   * - SemaExprCXX.cpp:3613
+     - DeclareGlobalAllocationFunction
+     - Fix: ``(0, ParamDecls.size())`` before insertion.
+   * - SemaLambda.cpp:1788
+     - addFunctionPointerConversion static invoker
+     - Fix: preserve source call-operator depth/index.
+   * - SemaLambda.cpp:2404
+     - BuildBlockForLambdaConversion
+     - Excluded: block-expression emission boundary below.
+   * - SemaLookup.cpp:893
+     - OpenCL builtin declaration
+     - Set: ``(0, IParm)`` at 896.
+   * - SemaOpenMP.cpp:7247
+     - Prototype-derived function declaration
+     - Set: ``(0, Params.size())`` at 7250.
+   * - SemaRISCV.cpp:458
+     - RVV intrinsic declaration
+     - Set: ``(0, IParm)`` at 460.
+   * - SemaTemplateDeductionGuide.cpp:732
+     - buildSimpleDeductionGuide
+     - Set: ``(0, Params.size())`` at 734.
+   * - SemaTemplateDeductionGuide.cpp:874
+     - transformFunctionTypeParam
+     - Set: copied source coordinates at 878-879.
+   * - SemaTemplateDeductionGuide.cpp:1508
+     - DeclareImplicitDeductionGuidesForTypeAlias
+     - Set: ``(0, I)`` at 1512.
+   * - TreeTransform.h:6365
+     - TransformFunctionTypeParam
+     - Set: source depth and adjusted source index at 6370-6371.
+   * - HLSLBuiltinTypeDeclBuilder.cpp:574
+     - BuiltinTypeMethodBuilder::createDecl
+     - Fix: replace lexical scope depth with prototype depth zero; retain index.
+   * - HLSLExternalSemaSource.cpp:730
+     - buildAtomicOverload
+     - Set: ``(0, I++)`` at 734.
+   * - SemaExprObjC.cpp:303
+     - getNSNumberFactoryMethod value
+     - Excluded: ObjC method/boxed-expression boundaries below.
+   * - SemaExprObjC.cpp:634
+     - BuildObjCBoxedExpr NSString value
+     - Excluded: ObjC method/boxed-expression boundaries.
+   * - SemaExprObjC.cpp:743
+     - BuildObjCBoxedExpr NSValue bytes
+     - Excluded: ObjC method/boxed-expression boundaries.
+   * - SemaExprObjC.cpp:753
+     - BuildObjCBoxedExpr NSValue type
+     - Excluded: ObjC method/boxed-expression boundaries.
+   * - SemaExprObjC.cpp:879
+     - BuildObjCArrayLiteral objects
+     - Excluded: ObjC method/array-expression boundaries.
+   * - SemaExprObjC.cpp:887
+     - BuildObjCArrayLiteral count
+     - Excluded: ObjC method/array-expression boundaries.
+   * - SemaExprObjC.cpp:1068
+     - BuildObjCDictionaryLiteral objects
+     - Excluded: ObjC method/dictionary-expression boundaries.
+   * - SemaExprObjC.cpp:1076
+     - BuildObjCDictionaryLiteral keys
+     - Excluded: ObjC method/dictionary-expression boundaries.
+   * - SemaExprObjC.cpp:1084
+     - BuildObjCDictionaryLiteral count
+     - Excluded: ObjC method/dictionary-expression boundaries.
+   * - SemaObjCProperty.cpp:2522
+     - ProcessPropertyDecl setter argument
+     - Excluded: ObjC method emission boundary.
+   * - SemaPseudoObject.cpp:1123
+     - findAtIndexGetter index/key
+     - Excluded: ObjC method/message emission boundaries.
+   * - SemaPseudoObject.cpp:1226
+     - findAtIndexSetter object
+     - Excluded: ObjC method/message emission boundaries.
+   * - SemaPseudoObject.cpp:1234
+     - findAtIndexSetter index/key
+     - Excluded: ObjC method/message emission boundaries.
+
+Indirect constructors are part of the same audit. The typedef helper's callers
+in ``SemaDecl.cpp:10641``, ``SemaDeclAttr.cpp:8706``, and
+``SemaExpr.cpp:21711`` already assign ``(0, Params.size())``. The
+``SemaTemplateInstantiateDecl.cpp:5174`` null-original-parameter branch now
+assigns ``(0, i)``; it feeds function and method instantiation at 2778 and 3192.
+The remaining typedef helper call at ``SemaExpr.cpp:16977`` creates block
+parameters and is excluded by the block boundary. ``CheckParameter`` callers
+assign parsed prototype depth/index in ``SemaDecl.cpp:15788-15789``, copied
+depth/adjusted index in ``SemaTemplateInstantiate.cpp:3214-3215``, or ObjC method
+scope in ``SemaDeclObjC.cpp:4764``. Defaulted equality synthesized from spaceship
+uses ``SubstSpaceshipAsEqualEqual`` at
+``SemaTemplateInstantiateDecl.cpp:4795-4829``, through the same function-type
+substitution and ``SubstParmVarDecl`` paths; it has no additional constructor.
+
+Exclusion evidence is specific to current CIR emission. ``BlockExpr`` is
+rejected by ``CIRGenExprScalar.cpp:1445-1447`` and
+``CIRGenExprConstant.cpp:1678-1680`` before block parameter publication.
+``CIRGenModule.cpp:4660-4814`` has no supported top-level ObjC method or
+implementation case; its default emits NYI at 4669-4672. ObjC interface,
+category, and protocol handling publishes metadata only; ``getObjCMethodFacts``
+at 4298-4335 reads parameter types, not parameter identities. ObjC boxed, array,
+and dictionary expressions are rejected at
+``CIRGenExprScalar.cpp:1459-1471``; boxed constant emission is also rejected at
+``CIRGenExprConstant.cpp:1644-1646``. Subscript builders emit ObjC messages
+(``SemaPseudoObject.cpp:1298-1339``), rejected by scalar, aggregate, complex, and
+lvalue emitters at ``CIRGenExprScalar.cpp:315-318``,
+``CIRGenExprAggregate.cpp:555-558``, ``CIRGenExprComplex.cpp:122-126``, and
+``CIRGenFunction.cpp:1373-1376``. ``ObjCMethodDecl::setMethodParams`` itself
+does not assign indices (``DeclObjC.cpp:917-954``); these are excluded sites,
+not already-initialized sites.
+
+HLSL is not excluded. Its builder creates ordinary CXX constructors,
+conversions, and methods, and atomic overloads are namespace functions.
+Those are supported CIR declaration classes. A newly synthesized standalone
+method prototype has depth zero, not ``Scope::getDepth()``'s lexical depth
+(``Scope.h:320-326``). Source transformations instead preserve the actual
+source prototype coordinates.
+
 Design Goals
 ------------
 

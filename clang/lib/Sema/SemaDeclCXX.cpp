@@ -15269,6 +15269,7 @@ CXXMethodDecl *Sema::DeclareImplicitCopyAssignment(CXXRecordDecl *ClassDecl) {
                                                /*Id=*/nullptr, ArgType,
                                                /*TInfo=*/nullptr, SC_None,
                                                nullptr);
+  FromParam->setScopeInfo(0, 0);
   CopyAssignment->setParams(FromParam);
 
   CopyAssignment->setTrivial(
@@ -15623,6 +15624,7 @@ CXXMethodDecl *Sema::DeclareImplicitMoveAssignment(CXXRecordDecl *ClassDecl) {
                                                /*Id=*/nullptr, ArgType,
                                                /*TInfo=*/nullptr, SC_None,
                                                nullptr);
+  FromParam->setScopeInfo(0, 0);
   MoveAssignment->setParams(FromParam);
 
   MoveAssignment->setTrivial(
@@ -16031,6 +16033,7 @@ CXXConstructorDecl *Sema::DeclareImplicitCopyConstructor(
       ParmVarDecl::Create(Context, CopyConstructor, ClassLoc, ClassLoc,
                           /*IdentifierInfo=*/nullptr, ArgType,
                           /*TInfo=*/TSI, SC_None, nullptr);
+  FromParam->setScopeInfo(0, 0);
   CopyConstructor->setParams(FromParam);
 
   CopyConstructor->setTrivial(
@@ -16169,6 +16172,7 @@ CXXConstructorDecl *Sema::DeclareImplicitMoveConstructor(
                                                /*IdentifierInfo=*/nullptr,
                                                ArgType, /*TInfo=*/nullptr,
                                                SC_None, nullptr);
+  FromParam->setScopeInfo(0, 0);
   MoveConstructor->setParams(FromParam);
 
   MoveConstructor->setTrivial(

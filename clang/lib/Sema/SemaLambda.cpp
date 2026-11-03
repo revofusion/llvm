@@ -1792,6 +1792,8 @@ static void addFunctionPointerConversion(Sema &S, SourceRange IntroducerRange,
         From->getLocation(), From->getIdentifier(), From->getType(),
         From->getTypeSourceInfo(), From->getStorageClass(),
         /*DefArg=*/nullptr));
+    InvokerParams.back()->setScopeInfo(From->getFunctionScopeDepth(),
+                                       From->getFunctionScopeIndex());
     CallOpConvTL.setParam(I, From);
     CallOpConvNameTL.setParam(I, From);
   }

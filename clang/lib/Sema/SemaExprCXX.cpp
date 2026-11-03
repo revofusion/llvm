@@ -3610,10 +3610,12 @@ void Sema::DeclareGlobalAllocationFunction(DeclarationName Name,
 
     llvm::SmallVector<ParmVarDecl *, 3> ParamDecls;
     for (QualType T : Params) {
-      ParamDecls.push_back(ParmVarDecl::Create(
+      auto *Parameter = ParmVarDecl::Create(
           Context, Alloc, SourceLocation(), SourceLocation(), nullptr, T,
-          /*TInfo=*/nullptr, SC_None, nullptr));
-      ParamDecls.back()->setImplicit();
+          /*TInfo=*/nullptr, SC_None, nullptr);
+      Parameter->setScopeInfo(0, ParamDecls.size());
+      Parameter->setImplicit();
+      ParamDecls.push_back(Parameter);
     }
     Alloc->setParams(ParamDecls);
     if (ExtraAttr)

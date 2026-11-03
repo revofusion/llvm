@@ -5,6 +5,7 @@ include_directories(${MLIR_TABLEGEN_OUTPUT_DIR})
 
 add_distinct_clang_unittest(CIRUnitTests
   ControlFlowTest.cpp
+  ParameterIdentityTest.cpp
   PointerLikeTest.cpp
   RecordTypeMetadataTest.cpp
   UnionTypeSizeTest.cpp
@@ -12,6 +13,8 @@ add_distinct_clang_unittest(CIRUnitTests
   Core
 
   LINK_LIBS
+  clangCIRFrontendAction
+  clangTooling
   MLIRCIR
   CIROpenACCSupport
   MLIRIR
