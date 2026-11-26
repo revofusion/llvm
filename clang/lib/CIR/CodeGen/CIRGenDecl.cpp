@@ -546,6 +546,12 @@ CIRGenModule::getOrCreateStaticVarDecl(const VarDecl &d,
   cir::GlobalOp gv = builder.createVersionedGlobal(
       getModule(), getLoc(d.getLocation()), name, lty, false, linkage);
   setGlobalVarDeclIdentity(gv, &d);
+  // The source USR need not distinguish template specializations. Retain the
+  // ABI name Clang actually chose for this C++ static local, before any CIR
+  // symbol versioning. This is not an identity for initializer copies.
+  if (shouldEmitAeneasMetadata() && getLangOpts().CPlusPlus &&
+      !d.hasAttr<AsmLabelAttr>() && !name.empty())
+    gv->setAttr("ast_static_local_linkage_name", builder.getStringAttr(name));
   insertGlobalSymbol(gv);
   // TODO(cir): infer visibility from linkage in global op builder.
   gv.setVisibility(getMLIRVisibilityFromCIRLinkage(linkage));
