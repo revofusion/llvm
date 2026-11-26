@@ -929,8 +929,9 @@ public:
   /// Preserve exact AST-owned endpoint and syntax facts on the CIR operation
   /// that implements a CastExpr.
   void setCastExprMetadata(mlir::Operation *op, const CastExpr *e);
-  /// Authenticate the exact scalar placement-new destination bitcast.
-  void setScalarPlacementNewMetadata(cir::CastOp op, const CXXNewExpr *e);
+  /// Authenticate the exact scalar new-expression result bitcast. Only
+  /// reserved global placement also identifies the placement argument.
+  void setScalarNewResultMetadata(cir::CastOp op, const CXXNewExpr *e);
   /// Preserve the exact AST result endpoint and, for aggregate emission, the
   /// producer-selected destination storage on a CIR conditional operation.
   void setConditionalExprMetadata(

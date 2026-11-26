@@ -3725,14 +3725,14 @@ static StringRef getCastEndpointRecordPresence(QualType type) {
   return getCastEndpointRecord(type) ? "record" : "no_record";
 }
 
-void CIRGenModule::setScalarPlacementNewMetadata(cir::CastOp op,
-                                                const CXXNewExpr *e) {
-  assert(e && !e->isArray() && e->getAllocatedType()->isScalarType() &&
-         e->getOperatorNew()->isReservedGlobalPlacementOperator());
+void CIRGenModule::setScalarNewResultMetadata(cir::CastOp op,
+                                              const CXXNewExpr *e) {
+  assert(e && !e->isArray() && e->getAllocatedType()->isScalarType());
+  const bool reserved = e->getOperatorNew()->isReservedGlobalPlacementOperator();
   llvm::SmallString<256> allocatorUSR;
   if (clang::index::generateUSRForDecl(
           e->getOperatorNew()->getCanonicalDecl(), allocatorUSR)) {
-    errorNYI(op.getLoc(), "scalar placement new has no allocator Decl identity");
+    errorNYI(op.getLoc(), "scalar new has no allocator Decl identity");
     return;
   }
   mlir::NamedAttrList identity;
@@ -3745,21 +3745,22 @@ void CIRGenModule::setScalarPlacementNewMetadata(cir::CastOp op,
     llvm::SmallString<256> enumUSR;
     if (clang::index::generateUSRForDecl(
             enumType->getDecl()->getCanonicalDecl(), enumUSR)) {
-      errorNYI(op.getLoc(), "scalar placement enum has no Decl identity");
+      errorNYI(op.getLoc(), "scalar new enum has no Decl identity");
       return;
     }
     identity.set("allocated_enum_usr", builder.getStringAttr(enumUSR));
   }
   identity.set("allocator_usr", builder.getStringAttr(allocatorUSR));
   identity.set("allocation_kind",
-               builder.getStringAttr("reserved_global_scalar_placement"));
+               builder.getStringAttr(reserved ? "reserved_global_scalar_placement"
+                                              : "allocator_call_result"));
   identity.set("allocated_type",
                buildCastEndpointSourceType(e->getAllocatedType()));
   identity.set("result_type", buildCastEndpointSourceType(e->getType()));
   identity.set("source_schema", mlir::TypeAttr::get(op.getSrc().getType()));
   identity.set("result_schema",
                mlir::TypeAttr::get(getTypes().convertType(e->getType())));
-  op->setAttr("ast_scalar_placement_new",
+  op->setAttr(reserved ? "ast_scalar_placement_new" : "ast_scalar_new_result",
               identity.getDictionary(&getMLIRContext()));
 }
 
