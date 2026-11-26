@@ -1,4 +1,6 @@
 // RUN: %clang_cc1 -std=c++20 -triple x86_64-unknown-linux-gnu %s -fclangir -fclangir-aeneas-metadata -emit-cir -o - | FileCheck %s
+// RUN: %clang_cc1 -std=c++20 -triple x86_64-unknown-linux-gnu %s -fclangir -emit-cir -o - | FileCheck %s --check-prefix=DEFAULT --implicit-check-not=ast_scalar_new_result
+// DEFAULT: ast_scalar_placement_new
 
 using Size = __SIZE_TYPE__;
 enum class Tag { Here };
