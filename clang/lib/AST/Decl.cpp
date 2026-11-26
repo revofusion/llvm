@@ -1428,10 +1428,18 @@ LinkageInfo LinkageComputer::getLVForLocalDecl(const NamedDecl *D,
         !isTemplateInstantiation(FD->getTemplateSpecializationKind()))
       return LinkageInfo::none();
 
+    LV = getLVForDecl(FD, computation);
+    // A static local of a function that is not externally visible is not
+    // externally visible either. Decide this before the visibility adjustment
+    // below: that adjustment reads isVisibilityExplicit(), which a linkage-only
+    // computation never sets, so answering VisibleNone there made the linkage
+    // (and every USR derived from it) depend on the computation kind.
+    if (!isExternallyVisible(LV.getLinkage()))
+      return LinkageInfo::none();
+
     // If a function is hidden by -fvisibility-inlines-hidden option and
     // is not explicitly attributed as a hidden function,
     // we should not make static local variables in the function hidden.
-    LV = getLVForDecl(FD, computation);
     if (isa<VarDecl>(D) && useInlineVisibilityHidden(FD) &&
         !LV.isVisibilityExplicit() &&
         !Context.getLangOpts().VisibilityInlinesHiddenStaticLocalVar) {
