@@ -7737,7 +7737,12 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
           d = previous;
         } else {
           errorNYI(fd->getSourceRange(),
-                   "parameter identity ABI endpoint claimed by distinct canonical functions");
+                   ("parameter identity ABI endpoint claimed by distinct "
+                    "canonical functions: '" +
+                    previous->getQualifiedNameAsString() + "' and '" +
+                    incoming->getQualifiedNameAsString() + "' at '" +
+                    mangledName + "'")
+                       .str());
         }
       }
     }

@@ -181,6 +181,8 @@ class LibBuiltin<string header, string languages = "ALL_LANGUAGES"> : Builtin {
   string Header = header;
   string Languages = languages;
   bit AddBuiltinPrefixedAlias = 0;
+  // The prefixed builtin can have guarantees not made by the library.
+  list<Attribute> BuiltinPrefixedAliasAttributes = Attributes;
   bit OnlyBuiltinPrefixedAliasIsConstexpr = 0;
 }
 

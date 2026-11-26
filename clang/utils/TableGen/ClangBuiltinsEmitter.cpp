@@ -399,11 +399,13 @@ private:
 std::string renderAttributes(const Record *Builtin, BuiltinType BT) {
   std::string Attributes;
   raw_string_ostream OS(Attributes);
+  StringRef AttributeField = "Attributes";
   if (Builtin->isSubClassOf("LibBuiltin")) {
     if (BT == BuiltinType::LibBuiltin) {
       OS << 'f';
     } else {
       OS << 'F';
+      AttributeField = "BuiltinPrefixedAliasAttributes";
       if (Builtin->getValueAsBit("OnlyBuiltinPrefixedAliasIsConstexpr"))
         OS << 'E';
     }
@@ -415,7 +417,7 @@ std::string renderAttributes(const Record *Builtin, BuiltinType BT) {
     OS << "z";
   }
 
-  for (const auto *Attr : Builtin->getValueAsListOfDefs("Attributes")) {
+  for (const auto *Attr : Builtin->getValueAsListOfDefs(AttributeField)) {
     OS << Attr->getValueAsString("Mangling");
     if (Attr->isSubClassOf("IndexedAttribute")) {
       OS << ':' << Attr->getValueAsInt("Index") << ':';
