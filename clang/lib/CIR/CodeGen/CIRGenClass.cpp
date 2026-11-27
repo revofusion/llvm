@@ -1876,6 +1876,27 @@ void CIRGenFunction::emitCXXConstructorCall(
   }
   c->setAttr("ast_constructor_call",
              constructorIdentity.getDictionary(&getMLIRContext()));
+  if (currVarDecl && !forVirtualBase && !delegating &&
+      !activeTemporaryConstructionIdentity &&
+      getContext().getLangOpts().ElideConstructors &&
+      currVarDecl->isNRVOVariable() &&
+      currVarDecl->getType().isDestructedType() ==
+          QualType::DK_cxx_destructor) {
+    // Completion belongs to this NRVO declaration's exact constructor call on
+    // its storage, not to nested subobject/base constructors or non-NRVO
+    // return expressions sharing the physical return allocation.
+    const CXXRecordDecl *varRecord =
+        currVarDecl->getType()->getAsCXXRecordDecl();
+    auto local = localDeclMap.find(currVarDecl);
+    if (varRecord && crd &&
+        varRecord->getCanonicalDecl() == crd->getCanonicalDecl() &&
+        local != localDeclMap.end() &&
+        stripAddressCasts(local->second.getPointer()) ==
+            stripAddressCasts(thisAddr.getPointer())) {
+      if (auto identity = getCXXAutomaticObjectIdentity(currVarDecl, thisAddr))
+        c->setAttr("ast_automatic_object_completion", *identity);
+    }
+  }
 
   if (cgm.getCodeGenOpts().OptimizationLevel != 0 && !crd->isDynamicClass() &&
       type != Ctor_Base && cgm.getCodeGenOpts().StrictVTablePointers)

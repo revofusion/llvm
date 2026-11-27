@@ -18,12 +18,14 @@
 #include "clang/AST/Attrs.inc"
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclOpenACC.h"
+#include "clang/AST/DynamicRecursiveASTVisitor.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
 #include "clang/Basic/Cuda.h"
 #include "clang/CIR/Dialect/IR/CIRAttrs.h"
 #include "clang/CIR/Dialect/IR/CIRDialect.h"
 #include "clang/CIR/MissingFeatures.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
 using namespace clang;
 using namespace clang::CIRGen;
@@ -483,6 +485,70 @@ void CIRGenFunction::emitVarDecl(const VarDecl &d) {
   return emitAutoVarDecl(d);
 }
 
+static const FunctionDecl *staticLocalStorageOwner(const VarDecl *var) {
+  if (!var)
+    return nullptr;
+  const DeclContext *context = var->getDeclContext();
+  while (const auto *captured = dyn_cast_or_null<CapturedDecl>(context))
+    context = captured->getParent();
+  return dyn_cast_or_null<FunctionDecl>(context);
+}
+
+namespace {
+
+struct StaticLocalSameNameOrdinalCollector : DynamicRecursiveASTVisitor {
+  const FunctionDecl *OwnerCanonical = nullptr;
+  const VarDecl *TargetCanonical = nullptr;
+  const IdentifierInfo *TargetId = nullptr;
+  llvm::SmallPtrSet<const VarDecl *, 8> Seen;
+  unsigned Ordinal = 0;
+  bool Found = false;
+
+  bool VisitVarDecl(VarDecl *Var) override {
+    if (Found)
+      return false;
+    if (!Var->isStaticLocal())
+      return true;
+    const FunctionDecl *VarOwner = staticLocalStorageOwner(Var);
+    if (!VarOwner || VarOwner->getCanonicalDecl() != OwnerCanonical)
+      return true;
+    const VarDecl *Canonical = Var->getCanonicalDecl();
+    if (!Seen.insert(Canonical).second)
+      return true;
+    if (Canonical == TargetCanonical) {
+      Found = true;
+      return false;
+    }
+    if (Var->getIdentifier() == TargetId)
+      ++Ordinal;
+    return true;
+  }
+};
+
+} // namespace
+
+// Lexical ordinal of a static local among its owning function's same-named
+// static locals, in traversal order of the owner's body. Mirrors the
+// exporter's static_local_same_name_lexical_ordinal so sibling-scope static
+// locals in internal C++ or C functions retain an exact, MangleContext-
+// independent identity even when Clang assigns them one USR.
+static std::optional<unsigned>
+staticLocalSameNameLexicalOrdinal(const VarDecl &d) {
+  if (!d.isStaticLocal() || !d.getIdentifier())
+    return std::nullopt;
+  const FunctionDecl *owner = staticLocalStorageOwner(&d);
+  if (!owner || !owner->getBody())
+    return std::nullopt;
+  StaticLocalSameNameOrdinalCollector collector;
+  collector.OwnerCanonical = owner->getCanonicalDecl();
+  collector.TargetCanonical = d.getCanonicalDecl();
+  collector.TargetId = d.getIdentifier();
+  collector.TraverseStmt(owner->getBody());
+  if (!collector.Found)
+    return std::nullopt;
+  return collector.Ordinal;
+}
+
 static std::string getStaticDeclName(CIRGenModule &cgm, const VarDecl &d) {
   if (cgm.getLangOpts().CPlusPlus)
     return cgm.getMangledName(&d).str();
@@ -546,12 +612,19 @@ CIRGenModule::getOrCreateStaticVarDecl(const VarDecl &d,
   cir::GlobalOp gv = builder.createVersionedGlobal(
       getModule(), getLoc(d.getLocation()), name, lty, false, linkage);
   setGlobalVarDeclIdentity(gv, &d);
-  // The source USR need not distinguish template specializations. Retain the
-  // ABI name Clang actually chose for this C++ static local, before any CIR
-  // symbol versioning. This is not an identity for initializer copies.
-  if (shouldEmitAeneasMetadata() && getLangOpts().CPlusPlus &&
-      !d.hasAttr<AsmLabelAttr>() && !name.empty())
-    gv->setAttr("ast_static_local_linkage_name", builder.getStringAttr(name));
+  // The source USR need not distinguish template specializations or sibling
+  // scopes. Retain both the ABI name Clang actually chose for C++ static
+  // locals (before CIR symbol versioning) and the AST lexical same-name
+  // ordinal within the owning function body (which does not depend on
+  // MangleContext visitation order and covers both C and internal C++).
+  // Neither is an identity for initializer copies.
+  if (shouldEmitAeneasMetadata()) {
+    if (getLangOpts().CPlusPlus && !d.hasAttr<AsmLabelAttr>() && !name.empty())
+      gv->setAttr("ast_static_local_linkage_name", builder.getStringAttr(name));
+    if (std::optional<unsigned> ordinal = staticLocalSameNameLexicalOrdinal(d))
+      gv->setAttr("ast_static_local_ordinal",
+                  builder.getI32IntegerAttr(*ordinal));
+  }
   insertGlobalSymbol(gv);
   // TODO(cir): infer visibility from linkage in global op builder.
   gv.setVisibility(getMLIRVisibilityFromCIRLinkage(linkage));
