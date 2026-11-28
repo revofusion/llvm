@@ -31,6 +31,7 @@
 #include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtOpenMP.h"
+#include "clang/AST/StmtVisitor.h"
 #include "clang/Basic/DiagnosticFrontend.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/CIR/Dialect/IR/CIRAttrs.h"
@@ -2166,14 +2167,90 @@ void CIRGenModule::emitGlobalVarDefinition(const clang::VarDecl *vd,
     emitCXXGlobalVarDeclInitFunc(vd, gv, needsGlobalCtor);
 }
 
+namespace {
+static const AsmLabelAttr *getEffectiveAsmLabel(const FunctionDecl *decl) {
+  if (!decl)
+    return nullptr;
+  for (const FunctionDecl *redecl : decl->redecls()) {
+    if (const auto *attr = redecl->getAttr<AsmLabelAttr>())
+      return attr;
+  }
+  return nullptr;
+}
+
+struct FunctionIsDirectlyRecursive
+    : public ConstStmtVisitor<FunctionIsDirectlyRecursive, bool> {
+  const StringRef name;
+  const Builtin::Context &bi;
+  FunctionIsDirectlyRecursive(StringRef n, const Builtin::Context &c)
+      : name(n), bi(c) {}
+
+  bool VisitCallExpr(const CallExpr *e) {
+    if (const FunctionDecl *callee = e->getDirectCallee()) {
+      if (const auto *attr = getEffectiveAsmLabel(callee)) {
+        if (name == attr->getLabel())
+          return true;
+      }
+      if (unsigned builtinID = callee->getBuiltinID();
+          builtinID && bi.isLibFunction(builtinID)) {
+        std::string builtinNameStr = bi.getName(builtinID);
+        StringRef builtinName = builtinNameStr;
+        if (builtinName.consume_front("__builtin_") && name == builtinName)
+          return true;
+      }
+    }
+    return VisitStmt(e);
+  }
+
+  bool VisitStmt(const Stmt *s) {
+    for (const Stmt *child : s->children())
+      if (child && this->Visit(child))
+        return true;
+    return false;
+  }
+};
+} // namespace
+
+bool CIRGenModule::isTriviallyRecursive(const FunctionDecl *fd) const {
+  StringRef name;
+  if (const auto *attr = getEffectiveAsmLabel(fd)) {
+    name = attr->getLabel();
+  } else if (getCXXABI().getMangleContext().shouldMangleDeclName(fd)) {
+    return false;
+  } else {
+    name = fd->getName();
+  }
+
+  FunctionIsDirectlyRecursive walker(name, astContext.BuiltinInfo);
+  const Stmt *body = fd->getBody();
+  return body ? walker.Visit(body) : false;
+}
+
+bool CIRGenModule::shouldEmitFunction(GlobalDecl gd) const {
+  const auto *f = cast<FunctionDecl>(gd.getDecl());
+  if (astContext.GetGVALinkageForFunction(f) != GVA_AvailableExternally)
+    return true;
+
+  // Inline builtin declarations emit their body under a distinct `.inline`
+  // symbol and keep the public ABI symbol as an external declaration.
+  if (f->isInlineBuiltinDeclaration())
+    return true;
+
+  // PR9614: An available_externally function must have an equivalent external
+  // implementation; a wrapper that calls itself via an asm label or
+  // `__builtin_` alias (such as glibc fortify wrappers or `<string.h>`
+  // `extern "C++"` overloads) must remain an external declaration.
+  return !isTriviallyRecursive(f);
+}
+
 void CIRGenModule::emitGlobalDefinition(clang::GlobalDecl gd,
                                         mlir::Operation *op) {
   llvm::SaveAndRestore<const Decl *> diagnosticOwner(currentDiagnosticDecl,
                                                      gd.getDecl());
   const auto *decl = cast<ValueDecl>(gd.getDecl());
   if (const auto *fd = dyn_cast<FunctionDecl>(decl)) {
-    // TODO(CIR): Skip generation of CIR for functions with available_externally
-    // linkage at -O0.
+    if (!shouldEmitFunction(gd))
+      return;
 
     if (const auto *method = dyn_cast<CXXMethodDecl>(decl)) {
       // Make sure to emit the definition(s) before we emit the thunks. This is
@@ -5029,7 +5106,7 @@ bool CIRGenModule::hasEmitCapableSelectedDeclDefinition(GlobalDecl gd) const {
         return false;
     if (const FunctionDecl *definition = function->getDefinition())
       if (definition->hasBody())
-        return true;
+        return shouldEmitFunction(gd.getWithDecl(definition));
     if (function->isDefaulted())
       return true;
     if (const FunctionDecl *pattern =
@@ -7687,6 +7764,75 @@ void CIRGenModule::setCIRFunctionAttributesForDefinition(
   assert(!cir::MissingFeatures::opFuncColdHotAttr());
 }
 
+static bool isSystemHeaderFunctionDecl(const ASTContext &ctx,
+                                       const FunctionDecl *decl) {
+  if (!decl || !decl->isExternallyVisible())
+    return false;
+  SourceLocation loc = decl->getLocation();
+  return loc.isValid() && ctx.getSourceManager().isInSystemHeader(loc);
+}
+
+static bool isTopLevelConstOnlyPointerCompat(const ASTContext &ctx, QualType a,
+                                             QualType b) {
+  a = ctx.getCanonicalType(a);
+  b = ctx.getCanonicalType(b);
+  if (a == b)
+    return true;
+  const auto *pa = dyn_cast<PointerType>(a);
+  const auto *pb = dyn_cast<PointerType>(b);
+  if (!pa || !pb)
+    return false;
+  if (a.getLocalQualifiers() != b.getLocalQualifiers())
+    return false;
+  QualType pta = pa->getPointeeType();
+  QualType ptb = pb->getPointeeType();
+  if (pta.getTypePtr() != ptb.getTypePtr())
+    return false;
+  Qualifiers qa = pta.getQualifiers();
+  Qualifiers qb = ptb.getQualifiers();
+  qa.removeConst();
+  qb.removeConst();
+  return qa == qb;
+}
+
+static bool areConstOverloadCompatibleFunctionTypes(const ASTContext &ctx,
+                                                    QualType lhsTy,
+                                                    QualType rhsTy) {
+  const auto *lfp = lhsTy->getAs<FunctionProtoType>();
+  const auto *rfp = rhsTy->getAs<FunctionProtoType>();
+  if (!lfp || !rfp)
+    return false;
+  if (lfp->isVariadic() != rfp->isVariadic() ||
+      lfp->getCallConv() != rfp->getCallConv() ||
+      lfp->getNumParams() != rfp->getNumParams())
+    return false;
+  if (!isTopLevelConstOnlyPointerCompat(ctx, lfp->getReturnType(),
+                                        rfp->getReturnType()))
+    return false;
+  for (unsigned i = 0, e = lfp->getNumParams(); i != e; ++i) {
+    if (!isTopLevelConstOnlyPointerCompat(ctx, lfp->getParamType(i),
+                                          rfp->getParamType(i)))
+      return false;
+  }
+  return true;
+}
+
+static unsigned countConstPointeeParams(const ASTContext &ctx,
+                                        const FunctionDecl *decl) {
+  unsigned count = 0;
+  const auto *fpt = decl->getType()->getAs<FunctionProtoType>();
+  if (!fpt)
+    return 0;
+  for (QualType paramTy : fpt->getParamTypes()) {
+    QualType canon = ctx.getCanonicalType(paramTy);
+    if (const auto *pt = dyn_cast<PointerType>(canon)) {
+      if (pt->getPointeeType().isConstQualified())
+        ++count;
+    }
+  }
+  return count;
+}
+
 cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
     StringRef mangledName, mlir::Type funcType, GlobalDecl gd, bool forVTable,
     bool dontDefer, bool isThunk, ForDefinition_t isForDefinition,
@@ -7725,18 +7871,148 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
             previous->getBuiltinID() == previousBuiltin->getID() &&
             getASTContext().hasSameFunctionTypeIgnoringExceptionSpec(
                 previous->getType(), incoming->getType());
+        const StringRef effectiveMangledName =
+            mangledName.starts_with("\01") ? mangledName.drop_front()
+                                           : mangledName;
+        const auto isExactAsmRedirect = [&](const AsmLabelAttr *attr) {
+          return attr && attr->getLabel() == effectiveMangledName;
+        };
+        const auto isExactUnaliased = [&](const FunctionDecl *decl,
+                                          const AsmLabelAttr *attr) {
+          return !attr && decl->getIdentifier() &&
+                 decl->getName() == effectiveMangledName;
+        };
+        const auto isSystemSameNameConstLibraryDecl =
+            [&](const FunctionDecl *decl) {
+              if (!isSystemHeaderFunctionDecl(astContext, decl))
+                return false;
+              if (decl->getBuiltinID() != 0)
+                return false;
+              if (!decl->getIdentifier() ||
+                  decl->getName() != effectiveMangledName)
+                return false;
+              return isExactAsmRedirect(getEffectiveAsmLabel(decl));
+            };
+        const auto isMatchingPrefixedBuiltin = [&](const FunctionDecl *decl,
+                                                   unsigned builtinID) {
+          if (!builtinID)
+            return false;
+          const auto *ba = decl->getAttr<BuiltinAttr>();
+          if (!ba || ba->getID() != builtinID ||
+              decl->getBuiltinID() != builtinID)
+            return false;
+          const unsigned libID =
+              astContext.BuiltinInfo.getLibraryAlias(builtinID);
+          return libID != 0 &&
+                 astContext.BuiltinInfo.getName(libID) == effectiveMangledName;
+        };
+
+        bool resolved = false;
         if (compatible &&
             getASTContext().BuiltinInfo.getLibraryAlias(
                 previousBuiltin->getID()) == incomingBuiltin->getID()) {
           owner->second = ParameterIdentityOwner{incoming, incomingBuiltinID};
           upgradeParameterOwner = true;
+          resolved = true;
         } else if (compatible &&
                    getASTContext().BuiltinInfo.getLibraryAlias(
                        incomingBuiltin->getID()) == previousBuiltin->getID()) {
           // A later alias call must not replace the library's source owner.
           gd = GlobalDecl(previous);
           d = previous;
-        } else {
+          resolved = true;
+        } else if (isSystemHeaderFunctionDecl(astContext, previous) &&
+                   isSystemHeaderFunctionDecl(astContext, incoming) &&
+                   astContext.hasSameFunctionTypeIgnoringExceptionSpec(
+                       previous->getType(), incoming->getType())) {
+          // System-header exact-type `__asm` redirects (e.g. glibc `__REDIRECT`
+          // for `_FILE_OFFSET_BITS=64` `mmap`/`mmap64` or fortify aliases).
+          const unsigned prevBI = previous->getBuiltinID();
+          const unsigned incBI = incoming->getBuiltinID();
+          const AsmLabelAttr *prevAsm = getEffectiveAsmLabel(previous);
+          const AsmLabelAttr *incAsm = getEffectiveAsmLabel(incoming);
+          const bool prevUnaliased = isExactUnaliased(previous, prevAsm);
+          const bool incUnaliased = isExactUnaliased(incoming, incAsm);
+          const bool prevRedirect = isExactAsmRedirect(prevAsm);
+          const bool incRedirect = isExactAsmRedirect(incAsm);
+          if (!(prevBI && incBI && prevBI != incBI) &&
+              (prevRedirect || incRedirect) &&
+              (prevUnaliased || prevRedirect) &&
+              (incUnaliased || incRedirect)) {
+            if (!prevUnaliased && incUnaliased) {
+              owner->second =
+                  ParameterIdentityOwner{incoming, incomingBuiltinID};
+              gd = GlobalDecl(incoming);
+              d = incoming;
+              upgradeParameterOwner = true;
+            } else if (prevUnaliased) {
+              gd = GlobalDecl(previous);
+              d = previous;
+            } else {
+              const bool prevSameName =
+                  previous->getIdentifier() &&
+                  previous->getName() == effectiveMangledName;
+              const bool incSameName =
+                  incoming->getIdentifier() &&
+                  incoming->getName() == effectiveMangledName;
+              if (!prevSameName && incSameName) {
+                owner->second =
+                    ParameterIdentityOwner{incoming, incomingBuiltinID};
+                gd = GlobalDecl(incoming);
+                d = incoming;
+                upgradeParameterOwner = true;
+              } else {
+                gd = GlobalDecl(previous);
+                d = previous;
+              }
+            }
+            resolved = true;
+          }
+        }
+
+        if (!resolved &&
+            areConstOverloadCompatibleFunctionTypes(
+                astContext, previous->getType(), incoming->getType())) {
+          // System-header ISO C++ `[cstring.syn]` / `[cwchar.syn]` const-
+          // overloaded `extern "C++"` library declarations (e.g. `strstr`,
+          // `strchr`, `memchr`) and their matching prefixed `__builtin_*`.
+          const bool prevSysLib = isSystemSameNameConstLibraryDecl(previous);
+          const bool incSysLib = isSystemSameNameConstLibraryDecl(incoming);
+          const bool prevPrefixedBI =
+              isMatchingPrefixedBuiltin(previous, owner->second.builtinID);
+          const bool incPrefixedBI =
+              isMatchingPrefixedBuiltin(incoming, incomingBuiltinID);
+          if (prevPrefixedBI && incSysLib) {
+            owner->second = ParameterIdentityOwner{incoming, incomingBuiltinID};
+            gd = GlobalDecl(incoming);
+            d = incoming;
+            upgradeParameterOwner = true;
+            resolved = true;
+          } else if (prevSysLib && incPrefixedBI) {
+            gd = GlobalDecl(previous);
+            d = previous;
+            resolved = true;
+          } else if (prevSysLib && incSysLib) {
+            const unsigned prevConstParams =
+                countConstPointeeParams(astContext, previous);
+            const unsigned incConstParams =
+                countConstPointeeParams(astContext, incoming);
+            if (incConstParams > prevConstParams) {
+              owner->second =
+                  ParameterIdentityOwner{incoming, incomingBuiltinID};
+              gd = GlobalDecl(incoming);
+              d = incoming;
+              upgradeParameterOwner = true;
+              resolved = true;
+            } else if (prevConstParams > incConstParams) {
+              gd = GlobalDecl(previous);
+              d = previous;
+              resolved = true;
+            }
+          }
+        }
+
+        if (!resolved) {
           errorNYI(fd->getSourceRange(),
                    ("parameter identity ABI endpoint claimed by distinct "
                     "canonical functions: '" +

@@ -536,8 +536,9 @@ public:
   llvm::StringMap<mlir::Operation *> symbolLookupCache;
 
   /// Exact canonical declarations claiming a parameter-identity ABI endpoint.
-  /// Only an explicit builtin-table alias edge can merge distinct declarations;
-  /// the library canonical declaration then owns the endpoint.
+  /// Distinct declarations may share an endpoint only via an explicit
+  /// builtin-table alias edge, a system-header exact-type asm redirect, or a
+  /// system-header ISO C++ const-overloaded library declaration pair.
   struct ParameterIdentityOwner {
     const FunctionDecl *declaration;
     // Zero if any registered actual redeclaration lacks builtin authority.
@@ -1228,6 +1229,8 @@ public:
       clang::VisibilityAttr::VisibilityType visibility);
   cir::VisibilityAttr getGlobalVisibilityAttrFromDecl(const Decl *decl);
   cir::GlobalLinkageKind getFunctionLinkage(GlobalDecl gd);
+  bool isTriviallyRecursive(const FunctionDecl *fd) const;
+  bool shouldEmitFunction(GlobalDecl gd) const;
   static mlir::SymbolTable::Visibility getMLIRVisibility(cir::GlobalOp op);
   cir::GlobalLinkageKind getCIRLinkageForDeclarator(const DeclaratorDecl *dd,
                                                     GVALinkage linkage);

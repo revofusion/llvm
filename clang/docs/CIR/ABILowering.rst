@@ -123,6 +123,30 @@ separate translation units.
 
 The C and C++ fixtures intentionally differ in parameter-anchor expectations.
 ``Sema::LookupBuiltin`` lazily creates predefined library declarations in C,
+
+Structural Fix Gate: PR9614 and system-header ABI aliases
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Two glibc system-header patterns also share ABI endpoints across distinct
+canonical declarations:
+
+1. ``available_externally`` GNU-inline wrappers that call themselves through an
+   ``asm`` label or ``__builtin_<name>`` alias (glibc ``_FORTIFY_SOURCE``
+   wrappers such as ``read``/``poll`` and ``<string.h>`` ``extern "C++"``
+   ``strstr``/``strchr`` wrappers). Matching classic CodeGen (PR9614),
+   ``CIRGenModule::shouldEmitFunction`` declines to emit trivially recursive
+   ``available_externally`` non-builtin definitions, keeping the public ABI
+   endpoint as an external declaration.
+2. System-header exact-type ``__asm`` redirects (e.g. ``_FILE_OFFSET_BITS=64``
+   ``mmap`` redirecting to ``mmap64``) and system-header ISO C++
+   ``[cstring.syn]``/``[cwchar.syn]`` const-overloaded ``extern "C++"`` library
+   declarations (differing only in top-level pointee ``const`` qualification,
+   with each other or with their matching prefixed ``__builtin_*``). CIRGen
+   retains a single deterministic canonical owner (preferring the un-aliased
+   declaration for redirects, and the system-header declaration with more
+   top-level ``const`` pointee parameters for const overloads) and republishes
+   all attributes on upgrade. User-code collisions, conflicting builtins,
+   non-matching names, and non-const qualifier mismatches remain errors.
 including redeclaration lookup, but not in C++. In C the library's canonical
 parameter is therefore the unnamed implicit ``ParmVarDecl`` with depth zero,
 index zero and no USR, even when a later redeclaration names its parameter.

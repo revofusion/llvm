@@ -1,0 +1,39 @@
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DUSER_OVERLOAD %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_BAD_ALIAS_CONST %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_VOLATILE_MISMATCH %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_DIFFERENT_BUILTINS %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+
+// REFUSE: error: ClangIR code gen Not Yet Implemented: parameter identity ABI endpoint claimed by distinct canonical functions
+
+#if defined(USER_OVERLOAD)
+// User-code const overloads sharing an asm label are NOT system-header library
+// endpoints and must still be refused.
+extern "C++" char *strstr(char *, const char *) __asm__("strstr");
+extern "C++" const char *strstr(const char *, const char *) __asm__("strstr");
+const char *call_both(char *a, const char *b) {
+  char *p = strstr(a, b);
+  return strstr(static_cast<const char *>(p), b);
+}
+#elif defined(SYS_BAD_ALIAS_CONST)
+# 1 "/usr/include/sys_bad_alias_test.h" 1 3 4
+extern "C" int bad_compare(void *, const void *, __SIZE_TYPE__) __asm__("memcmp");
+# 22 "parameter-identity-system-alias-conflict.cpp" 2
+int call_bad(void *a, const void *b, __SIZE_TYPE__ n) {
+  return bad_compare(a, b, n) + __builtin_memcmp(a, b, n);
+}
+#elif defined(SYS_VOLATILE_MISMATCH)
+# 1 "/usr/include/sys_volatile_test.h" 1 3 4
+extern "C++" char *vfind(volatile char *, const char *) __asm__("vfind");
+extern "C++" char *vfind(char *, const char *) __asm__("vfind");
+# 30 "parameter-identity-system-alias-conflict.cpp" 2
+char *call_vfind(volatile char *a, char *b, const char *n) {
+  return vfind(a, n) ? vfind(b, n) : nullptr;
+}
+#elif defined(SYS_DIFFERENT_BUILTINS)
+# 1 "/usr/include/sys_diff_builtins_test.h" 1 3 4
+extern "C" __SIZE_TYPE__ strspn(const char *, const char *) __asm__("strcspn");
+# 38 "parameter-identity-system-alias-conflict.cpp" 2
+__SIZE_TYPE__ call_diff(const char *a, const char *b) {
+  return strspn(a, b) + __builtin_strcspn(a, b);
+}
+#endif
