@@ -1012,9 +1012,16 @@ void CIRGenFunction::emitCXXAggrConstructorCall(
           curAddr, type.getQualifiers(), AggValueSlot::IsDestructed,
           AggValueSlot::IsNotAliased, AggValueSlot::DoesNotOverlap,
           AggValueSlot::IsNotZeroed);
-      emitCXXConstructorCall(ctor, Ctor_Complete,
-                             /*ForVirtualBase=*/false,
-                             /*Delegating=*/false, currAVS, e);
+      {
+        // Sequence destruction of any temporaries created in default argument
+        // expressions before the cir.yield that ends this element iteration
+        // (C++ [class.temporary]p4), so cir.cleanup.scope closes inside the
+        // cir.array.ctor body block and restores builder before cir.yield.
+        RunCleanupsScope elementScope(*this);
+        emitCXXConstructorCall(ctor, Ctor_Complete,
+                               /*ForVirtualBase=*/false,
+                               /*Delegating=*/false, currAVS, e);
+      }
       cir::YieldOp::create(b, l);
     };
 
