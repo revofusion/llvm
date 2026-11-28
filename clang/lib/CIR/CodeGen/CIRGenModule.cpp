@@ -700,6 +700,9 @@ CIRGenModule::getAddrOfGlobal(GlobalDecl gd, ForDefinition_t isForDefinition) {
 }
 
 void CIRGenModule::emitGlobalDecl(const clang::GlobalDecl &d) {
+  if (isa<FunctionDecl>(d.getDecl()) && !shouldEmitFunction(d))
+    return;
+
   // We call getAddrOfGlobal with isForDefinition set to ForDefinition in
   // order to get a Value with exactly the type we need, not something that
   // might have been created for another decl with the same mangled name but
@@ -7907,6 +7910,11 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
                  astContext.BuiltinInfo.getName(libID) == effectiveMangledName;
         };
 
+        const mlir::Operation *existingEntry = getGlobalValue(mangledName);
+        const bool existingHasDefinition =
+            existingEntry && isa<cir::FuncOp>(existingEntry) &&
+            !cast<cir::FuncOp>(existingEntry).isDeclaration();
+
         bool resolved = false;
         if (compatible &&
             getASTContext().BuiltinInfo.getLibraryAlias(
@@ -7921,12 +7929,16 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
           gd = GlobalDecl(previous);
           d = previous;
           resolved = true;
-        } else if (isSystemHeaderFunctionDecl(astContext, previous) &&
+        } else if (isForDefinition == NotForDefinition &&
+                   !existingHasDefinition &&
+                   isSystemHeaderFunctionDecl(astContext, previous) &&
                    isSystemHeaderFunctionDecl(astContext, incoming) &&
                    astContext.hasSameFunctionTypeIgnoringExceptionSpec(
                        previous->getType(), incoming->getType())) {
           // System-header exact-type `__asm` redirects (e.g. glibc `__REDIRECT`
           // for `_FILE_OFFSET_BITS=64` `mmap`/`mmap64` or fortify aliases).
+          // Fail closed if either side carries a non-skipped definition or if
+          // neither side is canonically preferred (two-redirect ties).
           const unsigned prevBI = previous->getBuiltinID();
           const unsigned incBI = incoming->getBuiltinID();
           const AsmLabelAttr *prevAsm = getEffectiveAsmLabel(previous);
@@ -7945,9 +7957,11 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
               gd = GlobalDecl(incoming);
               d = incoming;
               upgradeParameterOwner = true;
+              resolved = true;
             } else if (prevUnaliased) {
               gd = GlobalDecl(previous);
               d = previous;
+              resolved = true;
             } else {
               const bool prevSameName =
                   previous->getIdentifier() &&
@@ -7961,16 +7975,18 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
                 gd = GlobalDecl(incoming);
                 d = incoming;
                 upgradeParameterOwner = true;
-              } else {
+                resolved = true;
+              } else if (prevSameName && !incSameName) {
                 gd = GlobalDecl(previous);
                 d = previous;
+                resolved = true;
               }
             }
-            resolved = true;
           }
         }
 
-        if (!resolved &&
+        if (!resolved && isForDefinition == NotForDefinition &&
+            !existingHasDefinition &&
             areConstOverloadCompatibleFunctionTypes(
                 astContext, previous->getType(), incoming->getType())) {
           // System-header ISO C++ `[cstring.syn]` / `[cwchar.syn]` const-
