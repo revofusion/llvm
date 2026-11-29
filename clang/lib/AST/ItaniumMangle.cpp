@@ -871,14 +871,19 @@ void ItaniumMangleContextImpl::seedNullOwnerAnonymousStructIds(
            (!DeviceNumber && Record->getLambdaManglingNumber() > 0)))
         continue;
     }
-    // Only file-context tags need a translation-unit-wide stable rank. A
-    // nested anonymous tag whose effective context is another record does not
-    // contribute a standalone mangled name; reserving an id for it changes
-    // the ABI of later file-context tags (for example a C++98 anonymous union
-    // nested inside a function-local anonymous union).
+    // Only file-context tags and non-function-scoped lambdas (for example,
+    // C++20/23 lambdas in a class base specifier or non-type template argument
+    // such as libc++'s `struct __fn : _CPO<[]...>` where EffectiveDC is the
+    // enclosing RecordDecl) consume a null-owner `$_N` id in mangleUnqualifiedName.
+    // A nested non-lambda anonymous tag whose effective context is another
+    // record does not contribute a standalone mangled name; reserving an id for
+    // it changes the ABI of later file-context tags (for example a C++98
+    // anonymous union nested inside a function-local anonymous union).
     const DeclContext *EffectiveDC = getEffectiveDeclContext(TD);
+    const auto *Record = dyn_cast<CXXRecordDecl>(TD);
+    const bool IsNonFunctionLambda = Record && Record->isLambda();
     if (dyn_cast_or_null<FunctionDecl>(EffectiveDC) ||
-        !EffectiveDC->isFileContext())
+        (!EffectiveDC->isFileContext() && !IsNonFunctionLambda))
       continue;
     getAnonymousStructId(TD);
   }
