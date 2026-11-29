@@ -1797,8 +1797,10 @@ LValue CIRGenFunction::emitCastLValue(const CastExpr *e) {
   }
 
   case CK_NoOp: {
-    // CK_NoOp can model a qualification conversion, which can remove an array
-    // bound and change the IR type.
+    // CK_NoOp can model a qualification conversion (including removing an array
+    // bound directly or inside a pointer type), or an implicit object
+    // conversion for a C++23 static operator call, any of which can change the
+    // CIR element type while preserving the underlying address.
     LValue lv = emitLValue(e->getSubExpr());
     // Propagate the volatile qualifier to LValue, if exists in e.
     if (e->changesVolatileQualification())
@@ -1808,19 +1810,12 @@ LValue CIRGenFunction::emitCastLValue(const CastExpr *e) {
       if (v.isValid()) {
         mlir::Type ty = convertTypeForMem(e->getType());
         if (v.getElementType() != ty) {
-          // We have only inspected/reproduced this with complete to incomplete
-          // array types, so we do an NYI for other cases, so we can make sure
-          // we're doing a conversion we want to be making.
-          auto fromTy = dyn_cast<cir::ArrayType>(v.getElementType());
-          auto toTy = dyn_cast<cir::ArrayType>(ty);
-          if (!fromTy || !toTy ||
-              fromTy.getElementType() != toTy.getElementType() ||
-              toTy.getSize() != 0)
-            cgm.errorNYI(e->getSourceRange(),
-                         "emitCastLValue NoOp not array-shrink case");
-
+          bool preserveVolatile =
+              !e->changesVolatileQualification() && lv.isVolatileQualified();
           lv = makeAddrLValue(v.withElementType(builder, ty), e->getType(),
                               lv.getBaseInfo());
+          if (preserveVolatile)
+            lv.getQuals().addVolatile();
         }
       }
     }
