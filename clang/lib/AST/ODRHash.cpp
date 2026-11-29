@@ -1054,6 +1054,9 @@ public:
     ID.AddInteger(T->getNumParams());
     for (auto ParamType : T->getParamTypes())
       AddQualType(ParamType);
+    Hash.AddBoolean(T->isVariadic());
+    ID.AddInteger(static_cast<unsigned>(T->getRefQualifier()));
+    ID.AddInteger(static_cast<unsigned>(T->canThrow()));
 
     VisitFunctionType(T);
   }
