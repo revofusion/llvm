@@ -200,6 +200,7 @@ private:
   llvm::StringMap<SelectedLambdaRoot> selectedDeclLambdaRoots;
   llvm::StringSet<> selectedDeclParseSymbols;
   llvm::StringSet<> selectedDeclParseUSRs;
+  llvm::StringSet<> selectedDeclSkippedBodySymbols;
   llvm::StringMap<llvm::StringSet<>>
       emittedSelectedDeclRootDefinitionsBySelector;
   llvm::DenseSet<clang::GlobalDecl> selectedDeclDependencies;
@@ -215,6 +216,7 @@ private:
     return selectedDeclDependencies.contains(gd.getCanonicalDecl());
   }
 
+  bool isSelectedDeclBodySkipped(clang::GlobalDecl gd);
   bool hasEmitCapableSelectedDeclDefinition(clang::GlobalDecl gd) const;
   void addSelectedDeclDependency(clang::GlobalDecl gd);
   clang::GlobalDecl getEmitCapableSelectedDecl(clang::GlobalDecl gd) const;

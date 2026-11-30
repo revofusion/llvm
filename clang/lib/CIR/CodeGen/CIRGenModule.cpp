@@ -2254,6 +2254,8 @@ void CIRGenModule::emitGlobalDefinition(clang::GlobalDecl gd,
   if (const auto *fd = dyn_cast<FunctionDecl>(decl)) {
     if (!shouldEmitFunction(gd))
       return;
+    if (isSelectedDeclBodySkipped(gd))
+      return;
 
     if (const auto *method = dyn_cast<CXXMethodDecl>(decl)) {
       // Make sure to emit the definition(s) before we emit the thunks. This is
@@ -5214,8 +5216,18 @@ bool CIRGenModule::isSelectedVariableTemplatePattern(
 }
 
 
+bool CIRGenModule::isSelectedDeclBodySkipped(GlobalDecl gd) {
+  if (!selectedDeclRootMode || selectedDeclSkippedBodySymbols.empty())
+    return false;
+  if (!isa<FunctionDecl>(gd.getDecl()))
+    return false;
+  return selectedDeclSkippedBodySymbols.contains(getMangledName(gd));
+}
+
 void CIRGenModule::addSelectedDeclDependency(GlobalDecl gd) {
   if (!selectedDeclRootMode || !hasEmitCapableSelectedDeclDefinition(gd))
+    return;
+  if (isSelectedDeclBodySkipped(gd))
     return;
 
   GlobalDecl canonical = gd.getCanonicalDecl();
@@ -5469,6 +5481,9 @@ void CIRGenModule::loadSelectedDeclRoots() {
             "-fclangir-emit-selected-decls file");
         diags.Report(diagID) << selector;
       }
+    } else if (line.consume_front("skip-body:")) {
+      if (!line.empty())
+        selectedDeclSkippedBodySymbols.insert(line);
     } else if (line.consume_front("usr:")) {
       if (!line.empty())
         selectedDeclRootUSRs.insert(line);
@@ -5980,6 +5995,8 @@ void CIRGenModule::diagnoseUnemittedSelectedDeclDependencies() {
   };
 
   for (GlobalDecl gd : selectedDeclDependencyWorklist) {
+    if (isSelectedDeclBodySkipped(gd))
+      continue;
     GlobalDecl canonical = gd.getCanonicalDecl();
     if (emittedSelectedDeclDependencies.contains(canonical))
       continue;
