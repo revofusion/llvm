@@ -5856,8 +5856,15 @@ void CIRGenModule::diagnoseUnemittedSelectedDeclRoots() {
       auto direct = mlir::dyn_cast_or_null<cir::CIRGlobalValueInterface>(
           getGlobalValue(selector));
       if (direct && direct.isDefinition()) {
-        completedBindings.set(selector, builder.getStringAttr(selector));
-        return selector;
+        auto pairedUSR = selectedDeclRootUSRBySymbol.find(selector);
+        auto directFunc = mlir::dyn_cast<cir::FuncOp>(direct.getOperation());
+        const bool directUSRMatches =
+            !directFunc || pairedUSR == selectedDeclRootUSRBySymbol.end() ||
+            functionCarriesExactDeclUSR(directFunc, pairedUSR->getValue());
+        if (directUSRMatches) {
+          completedBindings.set(selector, builder.getStringAttr(selector));
+          return selector;
+        }
       }
 
       // A symbol-USR entry may intentionally carry a stale ABI symbol. Only
@@ -6700,6 +6707,325 @@ void CIRGenModule::emitSelectedDeclDependencyClosure(
   }
 }
 
+static void encodeCanonicalSpecializationType(
+    const ASTContext &ctx, QualType qt, llvm::raw_ostream &os,
+    llvm::SmallPtrSetImpl<const Decl *> &visited);
+
+static void encodeCanonicalTemplateArg(
+    const ASTContext &ctx, const TemplateArgument &arg, llvm::raw_ostream &os,
+    llvm::SmallPtrSetImpl<const Decl *> &visited) {
+  PrintingPolicy policy(ctx.getLangOpts());
+  policy.SuppressTagKeyword = false;
+  policy.FullyQualifiedName = true;
+  switch (arg.getKind()) {
+  case TemplateArgument::Type:
+    os << "T(";
+    encodeCanonicalSpecializationType(ctx, arg.getAsType(), os, visited);
+    os << ")";
+    return;
+  case TemplateArgument::Integral:
+    os << "I(" << arg.getAsIntegral() << ":";
+    encodeCanonicalSpecializationType(ctx, arg.getIntegralType(), os, visited);
+    os << ")";
+    return;
+  case TemplateArgument::Declaration: {
+    os << "D(";
+    if (const ValueDecl *vd = arg.getAsDecl()) {
+      llvm::SmallString<128> usr;
+      if (!clang::index::generateUSRForDecl(vd->getCanonicalDecl(), usr) &&
+          !usr.empty())
+        os << usr;
+      else
+        os << vd->getQualifiedNameAsString();
+    }
+    os << ":";
+    encodeCanonicalSpecializationType(ctx, arg.getParamTypeForDecl(), os,
+                                      visited);
+    os << ")";
+    return;
+  }
+  case TemplateArgument::NullPtr:
+    os << "N(";
+    encodeCanonicalSpecializationType(ctx, arg.getNullPtrType(), os, visited);
+    os << ")";
+    return;
+  case TemplateArgument::Pack: {
+    os << "PACK(";
+    bool first = true;
+    for (const TemplateArgument &elem : arg.pack_elements()) {
+      if (!first)
+        os << ",";
+      first = false;
+      encodeCanonicalTemplateArg(ctx, elem, os, visited);
+    }
+    os << ")";
+    return;
+  }
+  case TemplateArgument::Template:
+  case TemplateArgument::TemplateExpansion:
+  case TemplateArgument::StructuralValue:
+  case TemplateArgument::Expression:
+  case TemplateArgument::Null:
+    os << "K" << static_cast<unsigned>(arg.getKind()) << "(";
+    arg.print(policy, os, /*IncludeType=*/true);
+    os << ")";
+    return;
+  }
+}
+
+static void encodeCanonicalSpecializationType(
+    const ASTContext &ctx, QualType qt, llvm::raw_ostream &os,
+    llvm::SmallPtrSetImpl<const Decl *> &visited) {
+  if (qt.isNull()) {
+    os << "<null>";
+    return;
+  }
+  qt = ctx.getCanonicalType(qt);
+  Qualifiers quals = qt.getLocalQualifiers();
+  if (quals.hasConst())
+    os << "const ";
+  if (quals.hasVolatile())
+    os << "volatile ";
+  if (quals.hasRestrict())
+    os << "restrict ";
+  if (quals.hasAddressSpace())
+    os << "as(" << static_cast<unsigned>(quals.getAddressSpace()) << ") ";
+  const Type *ty = qt.getTypePtr();
+  if (const auto *evt = dyn_cast<ExtVectorType>(ty)) {
+    os << "ext_vector(" << evt->getNumElements() << ",";
+    encodeCanonicalSpecializationType(ctx, evt->getElementType(), os, visited);
+    os << ")";
+    return;
+  }
+  if (const auto *vt = dyn_cast<VectorType>(ty)) {
+    os << "vector(" << static_cast<unsigned>(vt->getVectorKind()) << ","
+       << vt->getNumElements() << ",";
+    encodeCanonicalSpecializationType(ctx, vt->getElementType(), os, visited);
+    os << ")";
+    return;
+  }
+  if (const auto *pt = dyn_cast<PointerType>(ty)) {
+    os << "ptr(";
+    encodeCanonicalSpecializationType(ctx, pt->getPointeeType(), os, visited);
+    os << ")";
+    return;
+  }
+  if (const auto *lrt = dyn_cast<LValueReferenceType>(ty)) {
+    os << "lref(";
+    encodeCanonicalSpecializationType(ctx, lrt->getPointeeType(), os, visited);
+    os << ")";
+    return;
+  }
+  if (const auto *rrt = dyn_cast<RValueReferenceType>(ty)) {
+    os << "rref(";
+    encodeCanonicalSpecializationType(ctx, rrt->getPointeeType(), os, visited);
+    os << ")";
+    return;
+  }
+  if (const auto *cat = dyn_cast<ConstantArrayType>(ty)) {
+    os << "array(" << cat->getSize() << ",";
+    encodeCanonicalSpecializationType(ctx, cat->getElementType(), os, visited);
+    os << ")";
+    return;
+  }
+  if (const auto *iat = dyn_cast<IncompleteArrayType>(ty)) {
+    os << "inc_array(";
+    encodeCanonicalSpecializationType(ctx, iat->getElementType(), os, visited);
+    os << ")";
+    return;
+  }
+  if (const auto *fpt = dyn_cast<FunctionProtoType>(ty)) {
+    os << "fn(";
+    encodeCanonicalSpecializationType(ctx, fpt->getReturnType(), os, visited);
+    os << ";";
+    for (unsigned i = 0, e = fpt->getNumParams(); i < e; ++i) {
+      if (i != 0)
+        os << ",";
+      encodeCanonicalSpecializationType(ctx, fpt->getParamType(i), os, visited);
+    }
+    if (fpt->isVariadic())
+      os << ",...";
+    os << ";q=" << fpt->getMethodQuals().getAsOpaqueValue()
+       << ",ref=" << static_cast<unsigned>(fpt->getRefQualifier()) << ")";
+    return;
+  }
+  if (const auto *mpt = dyn_cast<MemberPointerType>(ty)) {
+    os << "mptr(";
+    if (const CXXRecordDecl *cls = mpt->getMostRecentCXXRecordDecl()) {
+      llvm::SmallString<128> usr;
+      if (!clang::index::generateUSRForDecl(cls->getCanonicalDecl(), usr) &&
+          !usr.empty())
+        os << usr;
+      else
+        os << cls->getQualifiedNameAsString();
+    } else {
+      os << "<null>";
+    }
+    os << ",";
+    encodeCanonicalSpecializationType(ctx, mpt->getPointeeType(), os, visited);
+    os << ")";
+    return;
+  }
+  if (const auto *rt = dyn_cast<RecordType>(ty)) {
+    const auto *rd = cast<RecordDecl>(rt->getDecl()->getCanonicalDecl());
+    os << "record(";
+    llvm::SmallString<128> usr;
+    if (!clang::index::generateUSRForDecl(rd, usr) && !usr.empty())
+      os << usr;
+    else
+      os << rd->getQualifiedNameAsString();
+    if (const auto *cts = dyn_cast<ClassTemplateSpecializationDecl>(rd)) {
+      if (visited.insert(rd).second) {
+        os << "<";
+        const TemplateArgumentList &args = cts->getTemplateArgs();
+        for (unsigned i = 0, e = args.size(); i < e; ++i) {
+          if (i != 0)
+            os << ",";
+          encodeCanonicalTemplateArg(ctx, args[i], os, visited);
+        }
+        os << ">";
+        visited.erase(rd);
+      }
+    }
+    os << ")";
+    return;
+  }
+  if (const auto *et = dyn_cast<EnumType>(ty)) {
+    const EnumDecl *ed = et->getDecl()->getCanonicalDecl();
+    os << "enum(";
+    llvm::SmallString<128> usr;
+    if (!clang::index::generateUSRForDecl(ed, usr) && !usr.empty())
+      os << usr;
+    else
+      os << ed->getQualifiedNameAsString();
+    os << ")";
+    return;
+  }
+  if (const auto *bt = dyn_cast<BuiltinType>(ty)) {
+    os << "builtin(" << static_cast<unsigned>(bt->getKind()) << ")";
+    return;
+  }
+  PrintingPolicy policy(ctx.getLangOpts());
+  policy.FullyQualifiedName = true;
+  os << "other(" << static_cast<unsigned>(ty->getTypeClass()) << ","
+     << qt.getAsString(policy) << ")";
+}
+
+static std::optional<std::string>
+canonicalSpecializationKey(const ASTContext &ctx, const FunctionDecl *fd) {
+  if (!fd)
+    return std::nullopt;
+  const FunctionDecl *canon = fd->getCanonicalDecl();
+  llvm::SmallVector<const ClassTemplateSpecializationDecl *, 4> enclosingSpecs;
+  for (const DeclContext *dc = canon->getDeclContext(); dc;
+       dc = dc->getParent()) {
+    if (const auto *cts = dyn_cast<ClassTemplateSpecializationDecl>(dc))
+      enclosingSpecs.push_back(cts);
+  }
+  const FunctionTemplateDecl *primaryFnTemplate = canon->getPrimaryTemplate();
+  const TemplateArgumentList *fnArgs = canon->getTemplateSpecializationArgs();
+  if (!primaryFnTemplate && enclosingSpecs.empty())
+    return std::nullopt;
+
+  std::string key;
+  llvm::raw_string_ostream os(key);
+  llvm::SmallPtrSet<const Decl *, 8> visited;
+  os << "spec_v1";
+  for (auto it = enclosingSpecs.rbegin(); it != enclosingSpecs.rend(); ++it) {
+    const ClassTemplateSpecializationDecl *cts = *it;
+    const Decl *tmpl = cts->getSpecializedTemplate()->getCanonicalDecl();
+    llvm::SmallString<128> tmplUSR;
+    os << "|cls=";
+    if (!clang::index::generateUSRForDecl(tmpl, tmplUSR) && !tmplUSR.empty())
+      os << tmplUSR;
+    else
+      os << cts->getSpecializedTemplate()->getQualifiedNameAsString();
+    os << "<";
+    const TemplateArgumentList &args = cts->getTemplateArgs();
+    for (unsigned i = 0, e = args.size(); i < e; ++i) {
+      if (i != 0)
+        os << ",";
+      encodeCanonicalTemplateArg(ctx, args[i], os, visited);
+    }
+    os << ">";
+  }
+  if (primaryFnTemplate) {
+    const Decl *tmpl = primaryFnTemplate->getCanonicalDecl();
+    llvm::SmallString<128> tmplUSR;
+    os << "|fn=";
+    if (!clang::index::generateUSRForDecl(tmpl, tmplUSR) && !tmplUSR.empty())
+      os << tmplUSR;
+    else
+      os << primaryFnTemplate->getQualifiedNameAsString();
+    os << "<";
+    if (fnArgs) {
+      for (unsigned i = 0, e = fnArgs->size(); i < e; ++i) {
+        if (i != 0)
+          os << ",";
+        encodeCanonicalTemplateArg(ctx, (*fnArgs)[i], os, visited);
+      }
+    }
+    os << ">";
+  }
+  os << "|name=" << canon->getNameAsString() << "|sig=";
+  encodeCanonicalSpecializationType(ctx, canon->getType(), os, visited);
+  os.flush();
+  return key;
+}
+
+static const Decl *canonicalTemplateSpecializationOwner(const FunctionDecl *fd) {
+  if (!fd)
+    return nullptr;
+  if (const FunctionTemplateDecl *ftd = fd->getPrimaryTemplate())
+    return ftd->getCanonicalDecl();
+  if (const FunctionDecl *pattern = fd->getTemplateInstantiationPattern())
+    return pattern->getCanonicalDecl();
+  if (const auto *md = dyn_cast<CXXMethodDecl>(fd)) {
+    if (const FunctionDecl *inst = md->getInstantiatedFromMemberFunction())
+      return inst->getCanonicalDecl();
+    if (const auto *cts =
+            dyn_cast<ClassTemplateSpecializationDecl>(md->getParent()))
+      return cts->getSpecializedTemplate()->getCanonicalDecl();
+  }
+  return nullptr;
+}
+
+static bool areDistinctSameTemplateSpecializations(
+    const ASTContext &ctx, GlobalDecl lhs, GlobalDecl rhs,
+    std::string &rhsSpecKeyOut) {
+  const auto *lhsFd = dyn_cast_or_null<FunctionDecl>(lhs.getDecl());
+  const auto *rhsFd = dyn_cast_or_null<FunctionDecl>(rhs.getDecl());
+  if (!lhsFd || !rhsFd)
+    return false;
+  lhsFd = lhsFd->getCanonicalDecl();
+  rhsFd = rhsFd->getCanonicalDecl();
+  if (lhsFd == rhsFd)
+    return false;
+  if (isa<CXXConstructorDecl>(lhsFd) != isa<CXXConstructorDecl>(rhsFd))
+    return false;
+  if (isa<CXXConstructorDecl>(lhsFd) && lhs.getCtorType() != rhs.getCtorType())
+    return false;
+  if (isa<CXXDestructorDecl>(lhsFd) != isa<CXXDestructorDecl>(rhsFd))
+    return false;
+  if (isa<CXXDestructorDecl>(lhsFd) && lhs.getDtorType() != rhs.getDtorType())
+    return false;
+
+  const Decl *lhsOwner = canonicalTemplateSpecializationOwner(lhsFd);
+  const Decl *rhsOwner = canonicalTemplateSpecializationOwner(rhsFd);
+  if (!lhsOwner || lhsOwner != rhsOwner)
+    return false;
+  if (isa<ClassTemplateDecl>(lhsOwner) &&
+      lhsFd->getDeclName() != rhsFd->getDeclName())
+    return false;
+
+  std::optional<std::string> lhsKey = canonicalSpecializationKey(ctx, lhsFd);
+  std::optional<std::string> rhsKey = canonicalSpecializationKey(ctx, rhsFd);
+  if (!lhsKey.has_value() || !rhsKey.has_value() || *lhsKey == *rhsKey)
+    return false;
+  rhsSpecKeyOut = std::move(*rhsKey);
+  return true;
+}
+
 StringRef CIRGenModule::getMangledName(GlobalDecl gd) {
   GlobalDecl canonicalGd = gd.getCanonicalDecl();
 
@@ -6713,11 +7039,40 @@ StringRef CIRGenModule::getMangledName(GlobalDecl gd) {
     }
   }
 
-  // Keep the first result in the case of a mangling collision.
+  if (auto found = mangledDeclNames.find(canonicalGd);
+      found != mangledDeclNames.end())
+    return found->second;
+
+  // Keep the first result in the case of a mangling collision, except when two
+  // distinct specializations of the same primary template collide on Itanium
+  // mangling (e.g. GNU vector_size vs Clang ext_vector_type). Disambiguate the
+  // CIR symbol deterministically by canonical specialization key while
+  // preserving the true ABI linker symbol in abiLinkerSymbolByCirSymbol.
   const auto *nd = cast<NamedDecl>(gd.getDecl());
   std::string mangledName = getMangledNameImpl(*this, gd, nd);
 
   auto result = manglings.insert(std::make_pair(mangledName, gd));
+  if (!result.second) {
+    std::string rhsSpecKey;
+    if (areDistinctSameTemplateSpecializations(
+            getASTContext(), result.first->second, gd, rhsSpecKey)) {
+      std::array<uint8_t, 32> digest =
+          llvm::SHA256::hash(llvm::arrayRefFromStringRef(rhsSpecKey));
+      std::string hex = llvm::toHex(digest, /*LowerCase=*/true);
+      std::string disambiguated = mangledName + ".__aeneas_spec." +
+                                  hex.substr(0, 16);
+      auto disambigResult = manglings.insert(std::make_pair(disambiguated, gd));
+      if (!disambigResult.second &&
+          disambigResult.first->second.getCanonicalDecl() != canonicalGd) {
+        errorNYI(nd->getSourceRange(),
+                 "disambiguated template specialization symbol collision",
+                 disambiguated);
+      } else {
+        abiLinkerSymbolByCirSymbol[disambiguated] = mangledName;
+        return mangledDeclNames[canonicalGd] = disambigResult.first->first();
+      }
+    }
+  }
   return mangledDeclNames[canonicalGd] = result.first->first();
 }
 
@@ -7116,9 +7471,15 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
   // a distinct private symbol; retaining both facts lets consumers distinguish
   // that definition from the declaration-only public alias without decoding
   // either symbol spelling.
-  if (decl)
+  if (decl) {
+    llvm::StringRef cirSymbol = getMangledName(globalDecl);
+    llvm::StringRef abiLinkageName = cirSymbol;
+    if (auto abiIt = abiLinkerSymbolByCirSymbol.find(cirSymbol);
+        abiIt != abiLinkerSymbolByCirSymbol.end())
+      abiLinkageName = abiIt->second;
     func->setAttr("ast_decl_linkage_name",
-                  builder.getStringAttr(getMangledName(globalDecl)));
+                  builder.getStringAttr(abiLinkageName));
+  }
   if (isa<CXXConstructorDecl>(decl)) {
     llvm::StringRef variant;
     switch (globalDecl.getCtorType()) {
@@ -7268,6 +7629,13 @@ void CIRGenModule::setCIRFunctionAttributes(GlobalDecl globalDecl,
           builder.getI64IntegerAttr(
               static_cast<int64_t>(argumentHash.CalculateHash())));
     }
+    if (std::optional<std::string> specKey =
+            canonicalSpecializationKey(getASTContext(), identityFunctionDecl))
+      identity.set("canonical_specialization_key",
+                   builder.getStringAttr(*specKey));
+    if (auto abiIt = abiLinkerSymbolByCirSymbol.find(func.getSymName());
+        abiIt != abiLinkerSymbolByCirSymbol.end())
+      identity.set("abi_linker_symbol", builder.getStringAttr(abiIt->second));
 
     func->setAttr("ast_decl_specialization_identity",
                   identity.getDictionary(&getMLIRContext()));

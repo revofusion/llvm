@@ -1318,6 +1318,11 @@ private:
   // An ordered map of canonical GlobalDecls to their mangled names.
   llvm::MapVector<clang::GlobalDecl, llvm::StringRef> mangledDeclNames;
   llvm::StringMap<clang::GlobalDecl, llvm::BumpPtrAllocator> manglings;
+  // When distinct specializations of the same primary template collide on the
+  // target ABI mangling (e.g. GNU vector_size vs Clang ext_vector_type), CIR
+  // emits a deterministic disambiguated symbol while recording the true ABI
+  // linker symbol here so consumers preserve both identities.
+  llvm::StringMap<std::string> abiLinkerSymbolByCirSymbol;
 
   // Store replacement targets by exact symbol name: the corresponding
   // operation may be recreated or erased before replacements are applied.
