@@ -6916,9 +6916,13 @@ canonicalSpecializationKey(const ASTContext &ctx, const FunctionDecl *fd) {
   if (!fd)
     return std::nullopt;
   const FunctionDecl *canon = fd->getCanonicalDecl();
+  if (canon->isDependentContext() || canon->isTemplated())
+    return std::nullopt;
   llvm::SmallVector<const ClassTemplateSpecializationDecl *, 4> enclosingSpecs;
   for (const DeclContext *dc = canon->getDeclContext(); dc;
        dc = dc->getParent()) {
+    if (isa<ClassTemplatePartialSpecializationDecl>(dc))
+      return std::nullopt;
     if (const auto *cts = dyn_cast<ClassTemplateSpecializationDecl>(dc))
       enclosingSpecs.push_back(cts);
   }
@@ -6974,7 +6978,7 @@ canonicalSpecializationKey(const ASTContext &ctx, const FunctionDecl *fd) {
 }
 
 static const Decl *canonicalTemplateSpecializationOwner(const FunctionDecl *fd) {
-  if (!fd)
+  if (!fd || fd->isDependentContext() || fd->isTemplated())
     return nullptr;
   if (const FunctionTemplateDecl *ftd = fd->getPrimaryTemplate())
     return ftd->getCanonicalDecl();
@@ -6984,8 +6988,11 @@ static const Decl *canonicalTemplateSpecializationOwner(const FunctionDecl *fd) 
     if (const FunctionDecl *inst = md->getInstantiatedFromMemberFunction())
       return inst->getCanonicalDecl();
     if (const auto *cts =
-            dyn_cast<ClassTemplateSpecializationDecl>(md->getParent()))
+            dyn_cast<ClassTemplateSpecializationDecl>(md->getParent())) {
+      if (isa<ClassTemplatePartialSpecializationDecl>(cts))
+        return nullptr;
       return cts->getSpecializedTemplate()->getCanonicalDecl();
+    }
   }
   return nullptr;
 }
@@ -6999,7 +7006,9 @@ static bool areDistinctSameTemplateSpecializations(
     return false;
   lhsFd = lhsFd->getCanonicalDecl();
   rhsFd = rhsFd->getCanonicalDecl();
-  if (lhsFd == rhsFd)
+  if (lhsFd == rhsFd || lhsFd->isDependentContext() ||
+      rhsFd->isDependentContext() || lhsFd->isTemplated() ||
+      rhsFd->isTemplated())
     return false;
   if (isa<CXXConstructorDecl>(lhsFd) != isa<CXXConstructorDecl>(rhsFd))
     return false;
