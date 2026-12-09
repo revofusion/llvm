@@ -1230,11 +1230,23 @@ CIRGenFunction::emitX86BuiltinExpr(unsigned builtinID, const CallExpr *expr) {
     // and returns the 64-bit value
     return builder.emitIntrinsicCallOp(getLoc(expr->getExprLoc()), "x86.xgetbv",
                                        builder.getUInt64Ty(), ops[0]);
+  case X86::BI__builtin_ia32_storedqudi128_mask:
+  case X86::BI__builtin_ia32_storedqusi128_mask:
+  case X86::BI__builtin_ia32_storedquhi128_mask:
+  case X86::BI__builtin_ia32_storedquqi128_mask:
+  case X86::BI__builtin_ia32_storeupd128_mask:
+  case X86::BI__builtin_ia32_storeups128_mask:
+  case X86::BI__builtin_ia32_storedqudi256_mask:
+  case X86::BI__builtin_ia32_storedqusi256_mask:
+  case X86::BI__builtin_ia32_storedquhi256_mask:
+  case X86::BI__builtin_ia32_storedquqi256_mask:
+  case X86::BI__builtin_ia32_storeupd256_mask:
+  case X86::BI__builtin_ia32_storeups256_mask:
+  case X86::BI__builtin_ia32_storedqudi512_mask:
+  case X86::BI__builtin_ia32_storedqusi512_mask:
   case X86::BI__builtin_ia32_storedquhi512_mask:
   case X86::BI__builtin_ia32_storedquqi512_mask:
-  case X86::BI__builtin_ia32_storedquqi128_mask:
-  case X86::BI__builtin_ia32_storedquhi128_mask:
-  case X86::BI__builtin_ia32_storeups256_mask:
+  case X86::BI__builtin_ia32_storeupd512_mask:
   case X86::BI__builtin_ia32_storeups512_mask: {
     assert(ops.size() == 3 && "invalid masked store builtin signature");
     mlir::Location loc = getLoc(expr->getExprLoc());
@@ -1243,18 +1255,6 @@ CIRGenFunction::emitX86BuiltinExpr(unsigned builtinID, const CallExpr *expr) {
     return builder.emitIntrinsicCallOp(loc, "masked.store", voidTy,
                                        mlir::ValueRange{ops[1], ops[0], mask});
   }
-  case X86::BI__builtin_ia32_storedqudi128_mask:
-  case X86::BI__builtin_ia32_storedqusi128_mask:
-  case X86::BI__builtin_ia32_storeupd128_mask:
-  case X86::BI__builtin_ia32_storeups128_mask:
-  case X86::BI__builtin_ia32_storedqudi256_mask:
-  case X86::BI__builtin_ia32_storedqusi256_mask:
-  case X86::BI__builtin_ia32_storedquhi256_mask:
-  case X86::BI__builtin_ia32_storedquqi256_mask:
-  case X86::BI__builtin_ia32_storeupd256_mask:
-  case X86::BI__builtin_ia32_storedqudi512_mask:
-  case X86::BI__builtin_ia32_storedqusi512_mask:
-  case X86::BI__builtin_ia32_storeupd512_mask:
   case X86::BI__builtin_ia32_storesbf16128_mask:
   case X86::BI__builtin_ia32_storesh128_mask:
   case X86::BI__builtin_ia32_storess128_mask:
@@ -1820,6 +1820,9 @@ CIRGenFunction::emitX86BuiltinExpr(unsigned builtinID, const CallExpr *expr) {
     return builder.createVecShuffle(getLoc(expr->getExprLoc()), ops[0], op1,
                                     mask);
   }
+  case X86::BI__builtin_ia32_pmovdb512_mask:
+  case X86::BI__builtin_ia32_pmovdw512_mask:
+  case X86::BI__builtin_ia32_pmovqw512_mask:
   case X86::BI__builtin_ia32_pmovqd512_mask:
   case X86::BI__builtin_ia32_pmovwb512_mask: {
     mlir::Value Res =

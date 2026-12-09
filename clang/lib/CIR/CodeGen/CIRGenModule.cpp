@@ -4021,18 +4021,35 @@ void CIRGenModule::setConditionalExprMetadata(
 
 
     auto ownsAggregateDestination = [&](mlir::Value candidate) {
-      llvm::SmallPtrSet<mlir::Operation *, 4> visited;
+      llvm::SmallPtrSet<mlir::Operation *, 8> visited;
       while (candidate && candidate != aggregateDestination) {
         mlir::Operation *producer = candidate.getDefiningOp();
         if (!producer || !visited.insert(producer).second)
           return false;
         if (auto cast = mlir::dyn_cast<cir::CastOp>(producer);
-            cast && cast.isAllocaPreservingCast()) {
+            cast && (cast.isAllocaPreservingCast() ||
+                     cast.getKind() == cir::CastKind::array_to_ptrdecay)) {
           candidate = cast.getSrc();
           continue;
         }
         if (auto member = mlir::dyn_cast<cir::GetMemberOp>(producer)) {
           candidate = member.getAddr();
+          continue;
+        }
+        if (auto base = mlir::dyn_cast<cir::BaseClassAddrOp>(producer)) {
+          candidate = base.getDerivedAddr();
+          continue;
+        }
+        if (auto derived = mlir::dyn_cast<cir::DerivedClassAddrOp>(producer)) {
+          candidate = derived.getBaseAddr();
+          continue;
+        }
+        if (auto stride = mlir::dyn_cast<cir::PtrStrideOp>(producer)) {
+          candidate = stride.getBase();
+          continue;
+        }
+        if (auto elem = mlir::dyn_cast<cir::GetElementOp>(producer)) {
+          candidate = elem.getBase();
           continue;
         }
         return false;
@@ -4047,6 +4064,14 @@ void CIRGenModule::setConditionalExprMetadata(
           candidateDestination = store.getAddr();
         } else if (auto copy = mlir::dyn_cast<cir::CopyOp>(candidate)) {
           candidateDestination = copy.getDst();
+        } else if (auto bf = mlir::dyn_cast<cir::SetBitfieldOp>(candidate)) {
+          candidateDestination = bf.getAddr();
+        } else if (auto mc = mlir::dyn_cast<cir::MemCpyOp>(candidate)) {
+          candidateDestination = mc.getDst();
+        } else if (auto mm = mlir::dyn_cast<cir::MemMoveOp>(candidate)) {
+          candidateDestination = mm.getDst();
+        } else if (auto ms = mlir::dyn_cast<cir::MemSetOp>(candidate)) {
+          candidateDestination = ms.getDst();
         } else if (auto call = mlir::dyn_cast<cir::CallOp>(candidate);
                    call && call->hasAttr("ast_constructor_call") &&
                    !call.getArgOperands().empty()) {
