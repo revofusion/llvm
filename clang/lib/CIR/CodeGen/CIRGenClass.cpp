@@ -1284,8 +1284,10 @@ void CIRGenFunction::enterDtorCleanups(const CXXDestructorDecl *dd,
       cgm.errorNYI(dd->getSourceRange(), "deleting destructor with vtt");
     } else {
       if (dd->getOperatorDelete()->isDestroyingOperatorDelete()) {
-        cgm.errorNYI(dd->getSourceRange(),
-                     "deleting destructor with destroying operator delete");
+        const CXXRecordDecl *classDecl = dd->getParent();
+        emitDeleteCall(dd->getOperatorDelete(),
+                       loadThisForDtorDelete(*this, dd),
+                       getContext().getCanonicalTagType(classDecl));
       } else {
         ehStack.pushCleanup<CallDtorDelete>(NormalAndEHCleanup);
       }

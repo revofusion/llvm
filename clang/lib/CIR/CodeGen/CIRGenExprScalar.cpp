@@ -920,8 +920,8 @@ public:
     return builder.getBool(e->getValue(), cgf.getLoc(e->getExprLoc()));
   }
   mlir::Value VisitCXXPseudoDestructorExpr(const CXXPseudoDestructorExpr *e) {
-    cgf.cgm.errorNYI(e->getSourceRange(),
-                     "ScalarExprEmitter: cxx pseudo destructor");
+    // C++ [expr.pseudo]p1: evaluates the base expression for side effects only.
+    cgf.emitIgnoredExpr(e->getBase());
     return {};
   }
   mlir::Value VisitCXXThrowExpr(const CXXThrowExpr *e) {

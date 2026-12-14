@@ -722,20 +722,26 @@ void CIRGenFunction::finishIndirectBranch() {
     return;
   llvm::SmallVector<mlir::Block *> succesors;
   llvm::SmallVector<mlir::ValueRange> rangeOperands;
+  llvm::SmallPtrSet<mlir::Block *, 8> seenSuccs;
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToEnd(indirectGotoBlock);
   auto func = cast<cir::FuncOp>(curFn);
+  auto addSucc = [&](mlir::Block *blk) {
+    if (blk && seenSuccs.insert(blk).second) {
+      succesors.push_back(blk);
+      rangeOperands.push_back(blk->getArguments());
+    }
+  };
   for (cir::BlockAddrInfoAttr blockInfo : cgm.constantBlockAddresses) {
     if (blockInfo.getFunc().getAttr() != func.getSymName())
       continue;
     cir::LabelOp labelOp = cgm.lookupBlockAddressInfo(blockInfo);
     assert(labelOp && "expected constant block address label to be emitted");
-    succesors.push_back(labelOp->getBlock());
-    rangeOperands.push_back(labelOp->getBlock()->getArguments());
+    addSucc(labelOp->getBlock());
   }
   for (auto &[blockAdd, labelOp] : cgm.blockAddressToLabel) {
-    succesors.push_back(labelOp->getBlock());
-    rangeOperands.push_back(labelOp->getBlock()->getArguments());
+    if (labelOp)
+      addSucc(labelOp->getBlock());
   }
   cir::IndirectBrOp::create(builder, builder.getUnknownLoc(),
                             indirectGotoBlock->getArgument(0), false,
@@ -1018,7 +1024,9 @@ void CIRGenFunction::emitDestructorBody(FunctionArgList &args) {
       cgm.errorNYI(dtor->getSourceRange(), "emitConditionalArrayDtorCall");
     RunCleanupsScope dtorEpilogue(*this);
     enterDtorCleanups(dtor, Dtor_Deleting);
-    if (haveInsertPoint()) {
+    if (haveInsertPoint() &&
+        (!dtor->getOperatorDelete() ||
+         !dtor->getOperatorDelete()->isDestroyingOperatorDelete())) {
       QualType thisTy = dtor->getFunctionObjectParameterType();
       emitCXXDestructorCall(dtor, Dtor_Complete, /*forVirtualBase=*/false,
                             /*delegating=*/false, loadCXXThisAddress(), thisTy);
@@ -1692,9 +1700,16 @@ void CIRGenFunction::instantiateIndirectGotoBlock() {
     return;
 
   mlir::OpBuilder::InsertionGuard guard(builder);
-  indirectGotoBlock =
-      builder.createBlock(builder.getBlock()->getParent(), {}, {voidPtrTy},
-                          {builder.getUnknownLoc()});
+  // Create the indirect goto dispatch block in the enclosing function's entry
+  // region (not inside a nested `cir.if`/`cir.ternary`/`cir.scope` region) so
+  // nested, cross-region, and logical-RHS `&&label` / `goto *p` remain well-
+  // formed across CFG flattening.
+  mlir::Region *targetRegion = builder.getBlock()->getParent();
+  if (auto func = mlir::dyn_cast_or_null<cir::FuncOp>(curFn))
+    if (!func.getBody().empty())
+      targetRegion = &func.getBody();
+  indirectGotoBlock = builder.createBlock(targetRegion, {}, {voidPtrTy},
+                                          {builder.getUnknownLoc()});
 }
 
 mlir::Value CIRGenFunction::emitAlignmentAssumption(
@@ -1892,14 +1907,27 @@ void CIRGenFunction::emitVariablyModifiedType(QualType type) {
     case Type::Typedef:
     case Type::Decltype:
     case Type::Auto:
-    case Type::DeducedTemplateSpecialization:
-      // Stop walking: nothing to do.
-      return;
+    case Type::DeducedTemplateSpecialization: {
+      // Descend into any underlying VLA size expressions that have not yet been
+      // materialized in `vlaSizeMap` (`VariableArray` skips re-evaluating any
+      // `sizeExpr` already present in `vlaSizeMap`).
+      QualType next = type.getSingleStepDesugaredType(getContext());
+      if (next == type)
+        return;
+      type = next;
+      break;
+    }
 
-    case Type::TypeOfExpr:
-      // Stop walking: emit typeof expression.
+    case Type::TypeOfExpr: {
+      // Emit typeof expression and continue descending into any unmaterialized
+      // underlying VLA sizes.
       emitIgnoredExpr(cast<clang::TypeOfExprType>(ty)->getUnderlyingExpr());
-      return;
+      QualType next = type.getSingleStepDesugaredType(getContext());
+      if (next == type)
+        return;
+      type = next;
+      break;
+    }
 
     case Type::Atomic:
       type = cast<clang::AtomicType>(ty)->getValueType();

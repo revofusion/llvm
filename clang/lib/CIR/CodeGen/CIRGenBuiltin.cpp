@@ -1815,11 +1815,87 @@ RValue CIRGenFunction::emitBuiltinExpr(const GlobalDecl &gd, unsigned builtinID,
     return emitBuiltinBitOpWithFallback<cir::BitClzOp>(*this, e);
 
   case Builtin::BI__builtin_elementwise_ctzg:
-    cgm.errorNYI(e->getSourceRange(), "__builtin_elementwise_ctzg");
-    return RValue::get(nullptr);
-  case Builtin::BI__builtin_elementwise_clzg:
-    cgm.errorNYI(e->getSourceRange(), "__builtin_elementwise_clzg");
-    return RValue::get(nullptr);
+  case Builtin::BI__builtin_elementwise_clzg: {
+    const bool isCtz = builtinID == Builtin::BI__builtin_elementwise_ctzg;
+    const char *nyiName =
+        isCtz ? "__builtin_elementwise_ctzg" : "__builtin_elementwise_clzg";
+    QualType arg0QT = e->getArg(0)->getType();
+    QualType eltQT = arg0QT;
+    if (const auto *vt = arg0QT->getAs<VectorType>())
+      eltQT = vt->getElementType();
+    else if (arg0QT->isSizelessVectorType()) {
+      cgm.errorNYI(e->getSourceRange(), nyiName);
+      return getUndefRValue(e->getType());
+    }
+    if (eltQT->isBitIntType()) {
+      cgm.errorNYI(e->getSourceRange(), nyiName);
+      return getUndefRValue(e->getType());
+    }
+    mlir::Location loc = getLoc(e->getSourceRange());
+    mlir::Value argVal = emitScalarExpr(e->getArg(0));
+    mlir::Type argTy = argVal.getType();
+    auto vecTy = mlir::dyn_cast<cir::VectorType>(argTy);
+    mlir::Type elemTy = vecTy ? vecTy.getElementType() : argTy;
+    auto elemIntTy = mlir::dyn_cast<cir::IntType>(elemTy);
+    if (!elemIntTy || elemIntTy.isBitInt()) {
+      cgm.errorNYI(e->getSourceRange(), nyiName);
+      return getUndefRValue(e->getType());
+    }
+    const unsigned width = elemIntTy.getWidth();
+    if (width != 8 && width != 16 && width != 32 && width != 64 &&
+        width != 128) {
+      cgm.errorNYI(e->getSourceRange(), nyiName);
+      return getUndefRValue(e->getType());
+    }
+    cir::IntType uElemTy =
+        elemIntTy.isSigned() ? builder.getUIntNTy(width) : elemIntTy;
+    mlir::Type resTy = convertType(e->getType());
+    mlir::Type resElemTy =
+        vecTy ? mlir::cast<cir::VectorType>(resTy).getElementType() : resTy;
+    const bool hasFallback = e->getNumArgs() > 1;
+    mlir::Value fbVal =
+        hasFallback ? emitScalarExpr(e->getArg(1)) : mlir::Value();
+
+    auto emitLane = [&](mlir::Value lane, mlir::Value fbLane) -> mlir::Value {
+      mlir::Value uLane =
+          lane.getType() == uElemTy ? lane : builder.createIntCast(lane, uElemTy);
+      // Upstream `CGBuiltin.cpp`: elementwise clzg/ctzg always has zero-is-undef
+      // (`poison_zero = true`), guarded by `lane == 0` when a fallback is given.
+      mlir::Value cnt =
+          isCtz ? cir::BitCtzOp::create(builder, loc, uLane, /*poisonZero=*/true)
+                      .getResult()
+                : cir::BitClzOp::create(builder, loc, uLane, /*poisonZero=*/true)
+                      .getResult();
+      if (cnt.getType() != resElemTy)
+        cnt = builder.createIntCast(cnt, resElemTy);
+      if (hasFallback) {
+        mlir::Value zero = builder.getNullValue(elemTy, loc);
+        mlir::Value isZero =
+            builder.createCompare(loc, cir::CmpOpKind::eq, lane, zero);
+        if (fbLane.getType() != resElemTy)
+          fbLane = builder.createIntCast(fbLane, resElemTy);
+        cnt = builder.createSelect(loc, isZero, fbLane, cnt);
+      }
+      return cnt;
+    };
+
+    if (!vecTy)
+      return RValue::get(emitLane(argVal, fbVal));
+
+    auto idxTy = builder.getUInt64Ty();
+    llvm::SmallVector<mlir::Value> lanes;
+    lanes.reserve(vecTy.getSize());
+    for (uint64_t i = 0; i < vecTy.getSize(); ++i) {
+      mlir::Value idx = builder.getConstInt(loc, idxTy, i);
+      mlir::Value lane = cir::VecExtractOp::create(builder, loc, argVal, idx);
+      mlir::Value fbLane =
+          hasFallback ? cir::VecExtractOp::create(builder, loc, fbVal, idx)
+                            .getResult()
+                      : mlir::Value();
+      lanes.push_back(emitLane(lane, fbLane));
+    }
+    return RValue::get(cir::VecCreateOp::create(builder, loc, resTy, lanes));
+  }
 
   case Builtin::BI__builtin_ffs:
   case Builtin::BI__builtin_ffsl:
@@ -2344,19 +2420,83 @@ RValue CIRGenFunction::emitBuiltinExpr(const GlobalDecl &gd, unsigned builtinID,
             : cir::MinOp::create(builder, loc, lhs, rhs).getResult();
     return RValue::get(result);
   }
-  case Builtin::BI__builtin_reduce_or: {
+  case Builtin::BI__builtin_reduce_or:
+  case Builtin::BI__builtin_reduce_and:
+  case Builtin::BI__builtin_reduce_xor:
+  case Builtin::BI__builtin_reduce_add:
+  case Builtin::BI__builtin_reduce_mul:
+  case Builtin::BI__builtin_reduce_max:
+  case Builtin::BI__builtin_reduce_min:
+  case Builtin::BI__builtin_reduce_maximum:
+  case Builtin::BI__builtin_reduce_minimum: {
     mlir::Location loc = getLoc(e->getExprLoc());
     mlir::Value value = emitScalarExpr(e->getArg(0));
     mlir::Type resultType = convertType(e->getType());
+    QualType eltQT = e->getArg(0)->getType();
+    if (const auto *vt = eltQT->getAs<VectorType>())
+      eltQT = vt->getElementType();
+    else if (eltQT->isSizelessVectorType())
+      eltQT = eltQT->getSizelessVectorEltType(getContext());
+    llvm::StringRef intrName;
+    switch (builtinID) {
+    case Builtin::BI__builtin_reduce_or:
+      intrName = "vector.reduce.or";
+      break;
+    case Builtin::BI__builtin_reduce_and:
+      intrName = "vector.reduce.and";
+      break;
+    case Builtin::BI__builtin_reduce_xor:
+      intrName = "vector.reduce.xor";
+      break;
+    case Builtin::BI__builtin_reduce_add:
+      intrName = "vector.reduce.add";
+      break;
+    case Builtin::BI__builtin_reduce_mul:
+      intrName = "vector.reduce.mul";
+      break;
+    case Builtin::BI__builtin_reduce_max:
+      intrName = eltQT->isFloatingType()
+                     ? "vector.reduce.fmax"
+                     : (eltQT->isSignedIntegerType() ? "vector.reduce.smax"
+                                                     : "vector.reduce.umax");
+      break;
+    case Builtin::BI__builtin_reduce_min:
+      intrName = eltQT->isFloatingType()
+                     ? "vector.reduce.fmin"
+                     : (eltQT->isSignedIntegerType() ? "vector.reduce.smin"
+                                                     : "vector.reduce.umin");
+      break;
+    case Builtin::BI__builtin_reduce_maximum:
+      intrName = "vector.reduce.fmaximum";
+      break;
+    case Builtin::BI__builtin_reduce_minimum:
+      intrName = "vector.reduce.fminimum";
+      break;
+    default:
+      llvm_unreachable("unexpected reduce builtin");
+    }
     return RValue::get(builder.emitIntrinsicCallOp(
-        loc, "vector.reduce.or", resultType, mlir::ValueRange{value}));
+        loc, intrName, resultType, mlir::ValueRange{value}));
   }
-  case Builtin::BI__builtin_reduce_and: {
+  case Builtin::BI__builtin_reduce_assoc_fadd:
+  case Builtin::BI__builtin_reduce_in_order_fadd: {
     mlir::Location loc = getLoc(e->getExprLoc());
-    mlir::Value value = emitScalarExpr(e->getArg(0));
+    mlir::Value vec = emitScalarExpr(e->getArg(0));
     mlir::Type resultType = convertType(e->getType());
+    mlir::Value startVal;
+    if (e->getNumArgs() == 2) {
+      startVal = emitScalarExpr(e->getArg(1));
+      if (startVal.getType() != resultType)
+        startVal = builder.createFloatingCast(startVal, resultType);
+    } else {
+      auto fpTy = mlir::cast<cir::FPTypeInterface>(resultType);
+      llvm::APFloat negZero =
+          llvm::APFloat::getZero(fpTy.getFloatSemantics(), /*Negative=*/true);
+      startVal = builder.getConstant(loc, cir::FPAttr::get(resultType, negZero));
+    }
     return RValue::get(builder.emitIntrinsicCallOp(
-        loc, "vector.reduce.and", resultType, mlir::ValueRange{value}));
+        loc, "vector.reduce.fadd", resultType,
+        mlir::ValueRange{startVal, vec}));
   }
   case Builtin::BI__builtin_elementwise_maxnum:
   case Builtin::BI__builtin_elementwise_minnum:
@@ -2364,15 +2504,6 @@ RValue CIRGenFunction::emitBuiltinExpr(const GlobalDecl &gd, unsigned builtinID,
   case Builtin::BI__builtin_elementwise_minimum:
   case Builtin::BI__builtin_elementwise_maximumnum:
   case Builtin::BI__builtin_elementwise_minimumnum:
-  case Builtin::BI__builtin_reduce_max:
-  case Builtin::BI__builtin_reduce_min:
-  case Builtin::BI__builtin_reduce_add:
-  case Builtin::BI__builtin_reduce_mul:
-  case Builtin::BI__builtin_reduce_xor:
-  case Builtin::BI__builtin_reduce_assoc_fadd:
-  case Builtin::BI__builtin_reduce_in_order_fadd:
-  case Builtin::BI__builtin_reduce_maximum:
-  case Builtin::BI__builtin_reduce_minimum:
   case Builtin::BI__builtin_matrix_transpose:
   case Builtin::BI__builtin_matrix_column_major_load:
   case Builtin::BI__builtin_matrix_column_major_store:

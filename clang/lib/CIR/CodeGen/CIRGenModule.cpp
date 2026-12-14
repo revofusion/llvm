@@ -8217,6 +8217,109 @@ static bool isTopLevelConstOnlyPointerCompat(const ASTContext &ctx, QualType a,
   return qa == qb;
 }
 
+static bool areLayoutCompatibleSystemRedirectTypes(const ASTContext &ctx,
+                                                   QualType a, QualType b,
+                                                   unsigned depth = 0) {
+  a = ctx.getCanonicalType(a);
+  b = ctx.getCanonicalType(b);
+  Qualifiers qa = a.getLocalQualifiers();
+  Qualifiers qb = b.getLocalQualifiers();
+  qa.removeRestrict();
+  qb.removeRestrict();
+  if (qa != qb)
+    return false;
+  if (a.getTypePtr() == b.getTypePtr())
+    return true;
+  if (depth >= 4)
+    return false;
+
+  if (const auto *pa = dyn_cast<PointerType>(a)) {
+    const auto *pb = dyn_cast<PointerType>(b);
+    if (!pb)
+      return false;
+    return areLayoutCompatibleSystemRedirectTypes(
+        ctx, pa->getPointeeType(), pb->getPointeeType(), depth + 1);
+  }
+  if (const auto *ca = dyn_cast<ConstantArrayType>(a)) {
+    const auto *cb = dyn_cast<ConstantArrayType>(b);
+    if (!cb || ca->getSize() != cb->getSize())
+      return false;
+    return areLayoutCompatibleSystemRedirectTypes(
+        ctx, ca->getElementType(), cb->getElementType(), depth + 1);
+  }
+  if (a->isIntegerType() && b->isIntegerType()) {
+    return a->isBooleanType() == b->isBooleanType() &&
+           a->isBitIntType() == b->isBitIntType() &&
+           a->isSignedIntegerType() == b->isSignedIntegerType() &&
+           ctx.getTypeSize(a) == ctx.getTypeSize(b) &&
+           ctx.getTypeAlign(a) == ctx.getTypeAlign(b);
+  }
+  const auto *ra = dyn_cast<RecordType>(a);
+  const auto *rb = dyn_cast<RecordType>(b);
+  if (!ra || !rb)
+    return false;
+  const RecordDecl *rda = ra->getDecl()->getDefinition();
+  const RecordDecl *rdb = rb->getDecl()->getDefinition();
+  if (!rda || !rdb)
+    return false;
+  if (rda->isUnion() != rdb->isUnion() || rda->isStruct() != rdb->isStruct())
+    return false;
+  if (!ctx.getSourceManager().isInSystemHeader(rda->getLocation()) ||
+      !ctx.getSourceManager().isInSystemHeader(rdb->getLocation()))
+    return false;
+  if (const auto *cxxA = dyn_cast<CXXRecordDecl>(rda))
+    if (cxxA->isPolymorphic() || cxxA->getNumBases() != 0)
+      return false;
+  if (const auto *cxxB = dyn_cast<CXXRecordDecl>(rdb))
+    if (cxxB->isPolymorphic() || cxxB->getNumBases() != 0)
+      return false;
+  const ASTRecordLayout &la = ctx.getASTRecordLayout(rda);
+  const ASTRecordLayout &lb = ctx.getASTRecordLayout(rdb);
+  if (la.getSize() != lb.getSize() || la.getAlignment() != lb.getAlignment() ||
+      la.getFieldCount() != lb.getFieldCount())
+    return false;
+  auto fa = rda->field_begin();
+  auto fb = rdb->field_begin();
+  unsigned idx = 0;
+  for (; fa != rda->field_end() && fb != rdb->field_end(); ++fa, ++fb, ++idx) {
+    if (la.getFieldOffset(idx) != lb.getFieldOffset(idx))
+      return false;
+    if (fa->isBitField() != fb->isBitField())
+      return false;
+    if (fa->isBitField() &&
+        fa->getBitWidthValue() != fb->getBitWidthValue())
+      return false;
+    if (!areLayoutCompatibleSystemRedirectTypes(ctx, fa->getType(),
+                                                fb->getType(), depth + 1))
+      return false;
+  }
+  return fa == rda->field_end() && fb == rdb->field_end();
+}
+
+static bool areSystemAsmRedirectCompatibleFunctionTypes(const ASTContext &ctx,
+                                                        QualType lhsTy,
+                                                        QualType rhsTy) {
+  if (ctx.hasSameFunctionTypeIgnoringExceptionSpec(lhsTy, rhsTy))
+    return true;
+  const auto *lfp = lhsTy->getAs<FunctionProtoType>();
+  const auto *rfp = rhsTy->getAs<FunctionProtoType>();
+  if (!lfp || !rfp)
+    return false;
+  if (lfp->isVariadic() != rfp->isVariadic() ||
+      lfp->getCallConv() != rfp->getCallConv() ||
+      lfp->getNumParams() != rfp->getNumParams())
+    return false;
+  if (!areLayoutCompatibleSystemRedirectTypes(ctx, lfp->getReturnType(),
+                                              rfp->getReturnType()))
+    return false;
+  for (unsigned i = 0, e = lfp->getNumParams(); i != e; ++i) {
+    if (!areLayoutCompatibleSystemRedirectTypes(ctx, lfp->getParamType(i),
+                                                rfp->getParamType(i)))
+      return false;
+  }
+  return true;
+}
+
 static bool areConstOverloadCompatibleFunctionTypes(const ASTContext &ctx,
                                                     QualType lhsTy,
                                                     QualType rhsTy) {
@@ -8263,6 +8366,7 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
   if (selectedDeclRootMode && d && !isSelectedDeclRoot(gd))
     addSelectedDeclDependency(gd);
   bool upgradeParameterOwner = false;
+  bool resolvedSysGnuInlineAlias = false;
 
   if (const auto *fd = cast_or_null<FunctionDecl>(d)) {
     if (!isThunk) {
@@ -8334,6 +8438,18 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
             existingEntry && isa<cir::FuncOp>(existingEntry) &&
             !cast<cir::FuncOp>(existingEntry).isDeclaration();
 
+        const auto isSysDeclOrGnuInline = [&](const FunctionDecl *decl) {
+          if (!isSystemHeaderFunctionDecl(astContext, decl))
+            return false;
+          const FunctionDecl *def = decl->getDefinition();
+          if (!def)
+            return true;
+          return def->hasAttr<GNUInlineAttr>() ||
+                 astContext.GetGVALinkageForFunction(def) ==
+                     GVA_AvailableExternally;
+        };
+        const bool bothSysDeclOrGnuInline =
+            isSysDeclOrGnuInline(previous) && isSysDeclOrGnuInline(incoming);
         bool resolved = false;
         if (compatible &&
             getASTContext().BuiltinInfo.getLibraryAlias(
@@ -8348,16 +8464,19 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
           gd = GlobalDecl(previous);
           d = previous;
           resolved = true;
-        } else if (isForDefinition == NotForDefinition &&
-                   !existingHasDefinition &&
+        } else if (((isForDefinition == NotForDefinition &&
+                     !existingHasDefinition) ||
+                    bothSysDeclOrGnuInline) &&
                    isSystemHeaderFunctionDecl(astContext, previous) &&
                    isSystemHeaderFunctionDecl(astContext, incoming) &&
-                   astContext.hasSameFunctionTypeIgnoringExceptionSpec(
-                       previous->getType(), incoming->getType())) {
-          // System-header exact-type `__asm` redirects (e.g. glibc `__REDIRECT`
-          // for `_FILE_OFFSET_BITS=64` `mmap`/`mmap64` or fortify aliases).
-          // Fail closed if either side carries a non-skipped definition or if
-          // neither side is canonically preferred (two-redirect ties).
+                   areSystemAsmRedirectCompatibleFunctionTypes(
+                       astContext, previous->getType(), incoming->getType())) {
+          // System-header `__asm` redirects (e.g. glibc `__REDIRECT_NTH` for
+          // `_FILE_OFFSET_BITS=64` `mmap`/`mmap64`, `stat`/`stat64`,
+          // `fstat`/`fstat64`, or fortify aliases, including `gnu_inline`
+          // `AvailableExternally` wrappers). Fail closed if either side carries
+          // a non-`AvailableExternally` definition, if layouts differ, or on a
+          // two-redirect tie.
           const unsigned prevBI = previous->getBuiltinID();
           const unsigned incBI = incoming->getBuiltinID();
           const AsmLabelAttr *prevAsm = getEffectiveAsmLabel(previous);
@@ -8366,20 +8485,50 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
           const bool incUnaliased = isExactUnaliased(incoming, incAsm);
           const bool prevRedirect = isExactAsmRedirect(prevAsm);
           const bool incRedirect = isExactAsmRedirect(incAsm);
+          const bool sameExistingCirType =
+              !existingEntry ||
+              (isa<cir::FuncOp>(existingEntry) &&
+               cast<cir::FuncOp>(existingEntry).getFunctionType() == funcType);
+          const bool canUpgradeOwner =
+              !existingHasDefinition && sameExistingCirType;
           if (!(prevBI && incBI && prevBI != incBI) &&
               (prevRedirect || incRedirect) &&
               (prevUnaliased || prevRedirect) &&
               (incUnaliased || incRedirect)) {
-            if (!prevUnaliased && incUnaliased) {
+            if (isForDefinition == ForDefinition && !existingHasDefinition &&
+                !sameExistingCirType) {
+              // Replacing an earlier declaration with a layout-compatible
+              // system `gnu_inline` definition of distinct struct-pointer tag:
+              // `getOrCreateCIRFunction` will create a fresh `cir::FuncOp`
+              // typed for `incoming` and register a replacement for `entry`.
               owner->second =
                   ParameterIdentityOwner{incoming, incomingBuiltinID};
               gd = GlobalDecl(incoming);
               d = incoming;
-              upgradeParameterOwner = true;
+              resolved = true;
+            } else if (!prevUnaliased && incUnaliased) {
+              if (canUpgradeOwner) {
+                owner->second =
+                    ParameterIdentityOwner{incoming, incomingBuiltinID};
+                gd = GlobalDecl(incoming);
+                d = incoming;
+                upgradeParameterOwner = true;
+              } else {
+                // Keep the already-emitted declaration/definition's owner when
+                // the CIR pointer pointee struct tags differ (`struct stat *`
+                // vs `struct stat64 *`); `CIRGenCall` bitcasts safely and
+                // `emitGlobalDecl` skips duplicate `gnu_inline` bodies.
+                gd = GlobalDecl(previous);
+                d = previous;
+                if (existingHasDefinition)
+                  resolvedSysGnuInlineAlias = true;
+              }
               resolved = true;
             } else if (prevUnaliased) {
               gd = GlobalDecl(previous);
               d = previous;
+              if (existingHasDefinition)
+                resolvedSysGnuInlineAlias = true;
               resolved = true;
             } else {
               const bool prevSameName =
@@ -8389,15 +8538,24 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
                   incoming->getIdentifier() &&
                   incoming->getName() == effectiveMangledName;
               if (!prevSameName && incSameName) {
-                owner->second =
-                    ParameterIdentityOwner{incoming, incomingBuiltinID};
-                gd = GlobalDecl(incoming);
-                d = incoming;
-                upgradeParameterOwner = true;
+                if (canUpgradeOwner) {
+                  owner->second =
+                      ParameterIdentityOwner{incoming, incomingBuiltinID};
+                  gd = GlobalDecl(incoming);
+                  d = incoming;
+                  upgradeParameterOwner = true;
+                } else {
+                  gd = GlobalDecl(previous);
+                  d = previous;
+                  if (existingHasDefinition)
+                    resolvedSysGnuInlineAlias = true;
+                }
                 resolved = true;
               } else if (prevSameName && !incSameName) {
                 gd = GlobalDecl(previous);
                 d = previous;
+                if (existingHasDefinition)
+                  resolvedSysGnuInlineAlias = true;
                 resolved = true;
               }
             }
@@ -8512,7 +8670,7 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
       return fn;
     }
 
-    if (!isForDefinition) {
+    if (!isForDefinition || (resolvedSysGnuInlineAlias && !fn.isDeclaration())) {
       return fn;
     }
 
