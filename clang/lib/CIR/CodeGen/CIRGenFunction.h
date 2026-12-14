@@ -820,6 +820,8 @@ public:
   /// is emitted at the end of the function, once all block destinations have
   /// been resolved.
   mlir::Block *indirectGotoBlock = nullptr;
+  Address indirectGotoTargetAddr = Address::invalid();
+  bool hasIndirectGotoJump = false;
 
   void resolveBlockAddresses();
   void finishIndirectBranch();

@@ -8,6 +8,7 @@
 #include "PassDetail.h"
 #include "clang/CIR/Dialect/IR/CIRDialect.h"
 #include "clang/CIR/Dialect/Passes.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/Support/TimeProfiler.h"
 #include <memory>
@@ -31,6 +32,7 @@ static void process(cir::FuncOp func) {
   mlir::OpBuilder rewriter(func.getContext());
   llvm::StringMap<Block *> labels;
   llvm::SmallVector<cir::GotoOp, 4> gotos;
+  llvm::SmallVector<cir::IndirectBrOp, 2> deferredIndirectBrs;
   llvm::SmallSet<StringRef, 4> blockAddrLabel;
 
   func.getBody().walk([&](mlir::Operation *op) {
@@ -40,8 +42,47 @@ static void process(cir::FuncOp func) {
       gotos.push_back(goTo);
     } else if (auto blockAddr = dyn_cast<cir::BlockAddressOp>(op)) {
       blockAddrLabel.insert(blockAddr.getBlockAddrInfo().getLabel());
+    } else if (auto indBr = dyn_cast<cir::IndirectBrOp>(op)) {
+      if (auto arr = indBr->getAttrOfType<ArrayAttr>(
+              "cir.deferred_indirect_br_labels")) {
+        deferredIndirectBrs.push_back(indBr);
+        for (Attribute a : arr)
+          if (auto s = dyn_cast<StringAttr>(a))
+            blockAddrLabel.insert(s.getValue());
+      }
     }
   });
+
+  for (cir::IndirectBrOp indBr : deferredIndirectBrs) {
+    mlir::OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPoint(indBr);
+    llvm::SmallVector<Block *> succs;
+    llvm::SmallVector<ValueRange> succOperands;
+    llvm::SmallPtrSet<Block *, 8> seen;
+    for (unsigned i = 0, e = indBr.getNumSuccessors(); i < e; ++i) {
+      Block *b = indBr.getSuccessor(i);
+      if (b && seen.insert(b).second) {
+        succs.push_back(b);
+        succOperands.push_back(indBr.getSuccOperands()[i]);
+      }
+    }
+    if (auto arr = indBr->getAttrOfType<ArrayAttr>(
+            "cir.deferred_indirect_br_labels")) {
+      for (Attribute a : arr) {
+        auto s = dyn_cast<StringAttr>(a);
+        if (!s)
+          continue;
+        Block *dest = labels.lookup(s.getValue());
+        if (dest && seen.insert(dest).second) {
+          succs.push_back(dest);
+          succOperands.push_back(dest->getArguments());
+        }
+      }
+    }
+    cir::IndirectBrOp::create(rewriter, indBr.getLoc(), indBr.getAddr(),
+                              indBr.getPoison(), succOperands, succs);
+    indBr.erase();
+  }
 
   for (auto &lab : labels) {
     StringRef labelName = lab.getKey();

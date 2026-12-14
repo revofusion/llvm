@@ -71,7 +71,8 @@ void walkRegionSkipping(
 static bool hasNestedOpsToFlatten(mlir::Region &region) {
   return region
       .walk([](mlir::Operation *op) {
-        if (op->getNumRegions() > 0 && !isa<cir::CaseOp>(op))
+        if (isa<cir::IfOp, cir::ScopeOp, cir::SwitchOp, cir::LoopOpInterface,
+                cir::TernaryOp, cir::CleanupScopeOp, cir::TryOp>(op))
           return mlir::WalkResult::interrupt();
         return mlir::WalkResult::advance();
       })
@@ -764,10 +765,11 @@ static cir::AllocaOp getOrCreateCleanupDestSlot(cir::FuncOp funcOp,
 static void
 collectThrowingCalls(mlir::Region &region,
                      llvm::SmallVectorImpl<cir::CallOp> &callsToRewrite) {
-  region.walk([&](cir::CallOp callOp) {
-    if (!callOp.getNothrow())
-      callsToRewrite.push_back(callOp);
-  });
+  for (mlir::Block &block : region)
+    for (mlir::Operation &op : block)
+      if (auto callOp = dyn_cast<cir::CallOp>(&op);
+          callOp && !callOp.getNothrow())
+        callsToRewrite.push_back(callOp);
 }
 
 // Collect all cir.throw operations in a region that need to be replaced
@@ -778,8 +780,10 @@ collectThrowingCalls(mlir::Region &region,
 static void
 collectThrows(mlir::Region &region,
               llvm::SmallVectorImpl<cir::ThrowOp> &throwsToRewrite) {
-  region.walk(
-      [&](cir::ThrowOp throwOp) { throwsToRewrite.push_back(throwOp); });
+  for (mlir::Block &block : region)
+    for (mlir::Operation &op : block)
+      if (auto throwOp = dyn_cast<cir::ThrowOp>(&op))
+        throwsToRewrite.push_back(throwOp);
 }
 
 // Collect all cir.resume operations in a region that come from
@@ -790,7 +794,10 @@ collectThrows(mlir::Region &region,
 // to skip here.
 static void collectResumeOps(mlir::Region &region,
                              llvm::SmallVectorImpl<cir::ResumeOp> &resumeOps) {
-  region.walk([&](cir::ResumeOp resumeOp) { resumeOps.push_back(resumeOp); });
+  for (mlir::Block &block : region)
+    for (mlir::Operation &op : block)
+      if (auto resumeOp = dyn_cast<cir::ResumeOp>(&op))
+        resumeOps.push_back(resumeOp);
 }
 
 // Create a shared unwind destination block. The block contains a
@@ -944,6 +951,10 @@ public:
     // switches, and cleanups appropriately.
     collectExitsInCleanup = [&](mlir::Region &region, bool ignoreBreak) {
       region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+        if (op->getNumRegions() > 0 &&
+            !isa<cir::CleanupScopeOp, cir::LoopOpInterface, cir::SwitchOp,
+                 cir::IfOp, cir::ScopeOp, cir::TernaryOp, cir::TryOp>(op))
+          return mlir::WalkResult::skip();
         // We need special handling for break statements because if this cleanup
         // scope was nested within a switch op, break will be handled by the
         // switch operation and therefore won't exit the cleanup scope enclosing

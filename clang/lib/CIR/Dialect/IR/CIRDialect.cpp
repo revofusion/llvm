@@ -3207,6 +3207,11 @@ LogicalResult cir::AwaitOp::verify() {
 void cir::CoroBodyOp::getSuccessorRegions(
     mlir::RegionBranchPoint point, SmallVectorImpl<RegionSuccessor> &regions) {
   if (!point.isParent()) {
+    // `cir.resume.flat` unwinds out of the enclosing coroutine frame rather
+    // than transferring control back to the parent `cir.coro.body` op.
+    if (mlir::isa_and_nonnull<cir::ResumeFlatOp>(
+            point.getTerminatorPredecessorOrNull()))
+      return;
     regions.emplace_back(getOperation());
     return;
   }

@@ -833,8 +833,10 @@ mlir::LogicalResult
 CIRGenFunction::emitIndirectGotoStmt(const IndirectGotoStmt &s) {
   mlir::Value val = emitScalarExpr(s.getTarget());
   instantiateIndirectGotoBlock();
-  cir::BrOp::create(builder, getLoc(s.getSourceRange()), indirectGotoBlock,
-                    val);
+  hasIndirectGotoJump = true;
+  mlir::Location loc = getLoc(s.getSourceRange());
+  builder.createStore(loc, val, indirectGotoTargetAddr);
+  cir::GotoOp::create(builder, loc, ".cir.indirect_goto");
   mlir::Block *nextBlock = builder.createBlock(builder.getBlock()->getParent());
   builder.setInsertionPointToEnd(nextBlock);
   return mlir::success();

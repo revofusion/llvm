@@ -24,6 +24,7 @@
 #include "clang/UnifiedSymbolResolution/USRGeneration.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallSet.h"
 #include "llvm/IR/FPEnv.h"
 
 #include <cassert>
@@ -722,14 +723,26 @@ void CIRGenFunction::finishIndirectBranch() {
     return;
   llvm::SmallVector<mlir::Block *> succesors;
   llvm::SmallVector<mlir::ValueRange> rangeOperands;
+  llvm::SmallVector<mlir::Attribute> deferredLabels;
   llvm::SmallPtrSet<mlir::Block *, 8> seenSuccs;
+  llvm::SmallSet<llvm::StringRef, 8> seenDeferred;
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToEnd(indirectGotoBlock);
   auto func = cast<cir::FuncOp>(curFn);
-  auto addSucc = [&](mlir::Block *blk) {
-    if (blk && seenSuccs.insert(blk).second) {
-      succesors.push_back(blk);
-      rangeOperands.push_back(blk->getArguments());
+  mlir::Region *dispatchRegion = indirectGotoBlock->getParent();
+  auto addLabel = [&](cir::LabelOp labelOp) {
+    if (!labelOp)
+      return;
+    mlir::Block *blk = labelOp->getBlock();
+    if (!blk)
+      return;
+    if (blk->getParent() == dispatchRegion) {
+      if (seenSuccs.insert(blk).second) {
+        succesors.push_back(blk);
+        rangeOperands.push_back(blk->getArguments());
+      }
+    } else if (seenDeferred.insert(labelOp.getLabel()).second) {
+      deferredLabels.push_back(builder.getStringAttr(labelOp.getLabel()));
     }
   };
   for (cir::BlockAddrInfoAttr blockInfo : cgm.constantBlockAddresses) {
@@ -737,15 +750,18 @@ void CIRGenFunction::finishIndirectBranch() {
       continue;
     cir::LabelOp labelOp = cgm.lookupBlockAddressInfo(blockInfo);
     assert(labelOp && "expected constant block address label to be emitted");
-    addSucc(labelOp->getBlock());
+    addLabel(labelOp);
   }
-  for (auto &[blockAdd, labelOp] : cgm.blockAddressToLabel) {
-    if (labelOp)
-      addSucc(labelOp->getBlock());
-  }
-  cir::IndirectBrOp::create(builder, builder.getUnknownLoc(),
-                            indirectGotoBlock->getArgument(0), false,
-                            rangeOperands, succesors);
+  for (auto &[blockAdd, labelOp] : cgm.blockAddressToLabel)
+    addLabel(labelOp);
+  mlir::Value targetAddr =
+      builder.createLoad(builder.getUnknownLoc(), indirectGotoTargetAddr);
+  auto indrBr = cir::IndirectBrOp::create(
+      builder, builder.getUnknownLoc(), targetAddr,
+      /*poison=*/!hasIndirectGotoJump, rangeOperands, succesors);
+  if (!deferredLabels.empty())
+    indrBr->setAttr("cir.deferred_indirect_br_labels",
+                    builder.getArrayAttr(deferredLabels));
   cgm.blockAddressToLabel.clear();
 }
 
@@ -754,15 +770,6 @@ void CIRGenFunction::finishFunction(SourceLocation endLoc) {
   // with the corresponding targets.
   resolveBlockAddresses();
   finishIndirectBranch();
-
-  // If a label address was taken but no indirect goto was used, we can't remove
-  // the block argument here. Instead, we mark the 'indirectbr' op
-  // as poison so that the cleanup can be deferred to lowering, since the
-  // verifier doesn't allow the 'indirectbr' target address to be null.
-  if (indirectGotoBlock && indirectGotoBlock->hasNoPredecessors()) {
-    auto indrBr = cast<cir::IndirectBrOp>(indirectGotoBlock->front());
-    indrBr.setPoison(true);
-  }
 
   // Pop any cleanups that might have been associated with the
   // parameters.  Do this in whatever block we're currently in; it's
@@ -1701,15 +1708,20 @@ void CIRGenFunction::instantiateIndirectGotoBlock() {
 
   mlir::OpBuilder::InsertionGuard guard(builder);
   // Create the indirect goto dispatch block in the enclosing function's entry
-  // region (not inside a nested `cir.if`/`cir.ternary`/`cir.scope` region) so
-  // nested, cross-region, and logical-RHS `&&label` / `goto *p` remain well-
-  // formed across CFG flattening.
+  // region and pass the target pointer through an entry-block alloca plus a
+  // symbolic `cir.goto ".cir.indirect_goto"` jump so MLIR verification holds
+  // both before and after FlattenCFG/GotoSolver even for nested or cross-region
+  // `&&label` / `goto *p`.
+  indirectGotoTargetAddr = createTempAlloca(
+      voidPtrTy, getPointerAlign(), builder.getUnknownLoc(),
+      "__indirect_goto_target");
   mlir::Region *targetRegion = builder.getBlock()->getParent();
   if (auto func = mlir::dyn_cast_or_null<cir::FuncOp>(curFn))
     if (!func.getBody().empty())
       targetRegion = &func.getBody();
-  indirectGotoBlock = builder.createBlock(targetRegion, {}, {voidPtrTy},
-                                          {builder.getUnknownLoc()});
+  indirectGotoBlock = builder.createBlock(targetRegion);
+  builder.setInsertionPointToStart(indirectGotoBlock);
+  cir::LabelOp::create(builder, builder.getUnknownLoc(), ".cir.indirect_goto");
 }
 
 mlir::Value CIRGenFunction::emitAlignmentAssumption(
