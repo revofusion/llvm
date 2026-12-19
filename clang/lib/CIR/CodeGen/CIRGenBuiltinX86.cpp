@@ -2527,11 +2527,51 @@ CIRGenFunction::emitX86BuiltinExpr(unsigned builtinID, const CallExpr *expr) {
   case X86::BI__builtin_ia32_addcarryx_u32:
   case X86::BI__builtin_ia32_addcarryx_u64:
   case X86::BI__builtin_ia32_subborrow_u32:
-  case X86::BI__builtin_ia32_subborrow_u64:
-    cgm.errorNYI(expr->getSourceRange(),
-                 std::string("unimplemented X86 builtin call: ") +
-                     getContext().BuiltinInfo.getName(builtinID));
-    return mlir::Value{};
+  case X86::BI__builtin_ia32_subborrow_u64: {
+    mlir::Location loc = getLoc(expr->getExprLoc());
+    auto valTy = mlir::cast<cir::IntType>(ops[1].getType());
+    auto retTy = mlir::cast<cir::IntType>(convertType(expr->getType()));
+
+    // Per Intel/Clang adxintrin.h and adcintrin.h, any non-zero carry/borrow
+    // flag indicates carry/borrow of 1: temp := (cf == 0) ? 0 : 1.
+    mlir::Value zero = builder.getNullValue(ops[0].getType(), loc);
+    mlir::Value carryBool =
+        builder.createCompare(loc, cir::CmpOpKind::ne, ops[0], zero);
+    mlir::Value carryIn = builder.createBoolToInt(carryBool, valTy);
+
+    mlir::Value result1, overflow1, result2, overflow2;
+    if (builtinID == X86::BI__builtin_ia32_addcarryx_u32 ||
+        builtinID == X86::BI__builtin_ia32_addcarryx_u64) {
+      auto op1 = cir::AddOverflowOp::create(builder, loc, valTy, ops[1], ops[2]);
+      result1 = op1.getResult();
+      overflow1 = op1.getOverflow();
+      auto op2 =
+          cir::AddOverflowOp::create(builder, loc, valTy, result1, carryIn);
+      result2 = op2.getResult();
+      overflow2 = op2.getOverflow();
+    } else {
+      auto op1 = cir::SubOverflowOp::create(builder, loc, valTy, ops[1], ops[2]);
+      result1 = op1.getResult();
+      overflow1 = op1.getOverflow();
+      auto op2 =
+          cir::SubOverflowOp::create(builder, loc, valTy, result1, carryIn);
+      result2 = op2.getResult();
+      overflow2 = op2.getOverflow();
+    }
+
+    bool isVolatile =
+        expr->getArg(3)->getType()->getPointeeType().isVolatileQualified();
+    if (!isVolatile) {
+      if (const auto *pt = expr->getArg(3)
+                               ->IgnoreParenImpCasts()
+                               ->getType()
+                               ->getAs<PointerType>())
+        isVolatile = pt->getPointeeType().isVolatileQualified();
+    }
+    builder.CIRBaseBuilderTy::createStore(loc, result2, ops[3], isVolatile);
+    return builder.createBoolToInt(builder.createOr(loc, overflow1, overflow2),
+                                   retTy);
+  }
   case X86::BI__builtin_ia32_fpclassps128_mask:
   case X86::BI__builtin_ia32_fpclassps256_mask:
   case X86::BI__builtin_ia32_fpclassps512_mask:
