@@ -2,6 +2,7 @@
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DLIBRARY_FIRST %s -o - | FileCheck %s --check-prefix=LIBRARY
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBUILTIN_ONLY %s -o - | FileCheck %s --check-prefix=BUILTIN
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DFORTIFIED %s -o - | FileCheck %s --check-prefix=FORTIFIED
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DPRINTF %s -o - | FileCheck %s --check-prefix=PRINTF
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBAD_TYPE %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBAD_TYPE -DLIBRARY_FIRST %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DSTATIC_USER %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
@@ -26,6 +27,8 @@
 // A fortified builtin and its glibc declaration name one function, whichever is called first.
 // FORTIFIED-DAG: cir.func{{.*}} @__vprintf_chk({{.*}}owner = "__vprintf_chk", role = "source"
 // FORTIFIED-DAG: cir.func{{.*}} @__vsprintf_chk({{.*}}owner = "__vsprintf_chk", role = "source"
+// Clang declares printf and its builtin separately, without an alias entry.
+// PRINTF: cir.func{{.*}} @printf({{.*}}owner = "printf", role = "source"
 // REFUSE: parameter identity ABI endpoint claimed by distinct canonical functions
 
 typedef __SIZE_TYPE__ size_type;
@@ -41,6 +44,9 @@ int builtin_first(const char *f, __builtin_va_list ap) {
 int library_first(char *d, const char *f, __builtin_va_list ap) {
   return __vsprintf_chk(d, 1, 8, f, ap) + __builtin___vsprintf_chk(d, 1, 8, f, ap);
 }
+#elif defined(PRINTF)
+extern int printf(const char *, ...);
+int builtin_first(const char *f) { return __builtin_printf(f) + printf(f); }
 #elif defined(BAD_TYPE)
 // Sema removes builtin authority from this incompatible library declaration.
 extern double strlen(double);

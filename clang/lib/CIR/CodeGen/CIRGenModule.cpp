@@ -8423,6 +8423,11 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
               return label ? isExactAsmRedirect(label)
                            : decl->hasExternalFormalLinkage();
             };
+        const auto isPrefixedBuiltinOf = [&](unsigned builtinID,
+                                             StringRef library) {
+          return astContext.BuiltinInfo.getName(builtinID) ==
+                 ("__builtin_" + library).str();
+        };
         const auto isMatchingPrefixedBuiltin = [&](const FunctionDecl *decl,
                                                    unsigned builtinID) {
           if (!builtinID)
@@ -8431,13 +8436,7 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
           if (!ba || ba->getID() != builtinID ||
               decl->getBuiltinID() != builtinID)
             return false;
-          const unsigned libID =
-              astContext.BuiltinInfo.getLibraryAlias(builtinID);
-          // The library function of a fortified builtin is not a builtin itself.
-          return libID ? astContext.BuiltinInfo.getName(libID) ==
-                             effectiveMangledName
-                       : astContext.BuiltinInfo.getName(builtinID) ==
-                             ("__builtin_" + effectiveMangledName).str();
+          return isPrefixedBuiltinOf(builtinID, effectiveMangledName);
         };
 
         const mlir::Operation *existingEntry = getGlobalValue(mangledName);
@@ -8459,14 +8458,16 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
             isSysDeclOrGnuInline(previous) && isSysDeclOrGnuInline(incoming);
         bool resolved = false;
         if (compatible &&
-            getASTContext().BuiltinInfo.getLibraryAlias(
-                previousBuiltin->getID()) == incomingBuiltin->getID()) {
+            isPrefixedBuiltinOf(
+                previousBuiltin->getID(),
+                astContext.BuiltinInfo.getName(incomingBuiltin->getID()))) {
           owner->second = ParameterIdentityOwner{incoming, incomingBuiltinID};
           upgradeParameterOwner = true;
           resolved = true;
         } else if (compatible &&
-                   getASTContext().BuiltinInfo.getLibraryAlias(
-                       incomingBuiltin->getID()) == previousBuiltin->getID()) {
+                   isPrefixedBuiltinOf(incomingBuiltin->getID(),
+                                       astContext.BuiltinInfo.getName(
+                                           previousBuiltin->getID()))) {
           // A later alias call must not replace the library's source owner.
           gd = GlobalDecl(previous);
           d = previous;
