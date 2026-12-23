@@ -1,6 +1,7 @@
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir %s -o - | FileCheck %s --check-prefix=LIBRARY
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DLIBRARY_FIRST %s -o - | FileCheck %s --check-prefix=LIBRARY
 // RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBUILTIN_ONLY %s -o - | FileCheck %s --check-prefix=BUILTIN
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DFORTIFIED %s -o - | FileCheck %s --check-prefix=FORTIFIED
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBAD_TYPE %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DBAD_TYPE -DLIBRARY_FIRST %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -fclangir -emit-cir -DSTATIC_USER %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
@@ -22,11 +23,25 @@
 // BUILTIN-SAME: owner = "__builtin_strlen", role = "source"
 // BUILTIN-SAME: ast_decl_linkage_name = "__builtin_strlen"
 // BUILTIN-SAME: ast_decl_usr = "c:@F@__builtin_strlen"
+// A fortified builtin and its glibc declaration name one function, whichever is called first.
+// FORTIFIED-DAG: cir.func{{.*}} @__vprintf_chk({{.*}}owner = "__vprintf_chk", role = "source"
+// FORTIFIED-DAG: cir.func{{.*}} @__vsprintf_chk({{.*}}owner = "__vsprintf_chk", role = "source"
 // REFUSE: parameter identity ABI endpoint claimed by distinct canonical functions
 
 typedef __SIZE_TYPE__ size_type;
 
-#if defined(BAD_TYPE)
+#if defined(FORTIFIED)
+# 1 "/usr/include/fortified_test.h" 1 3 4
+extern int __vprintf_chk(int, const char *, __builtin_va_list);
+extern int __vsprintf_chk(char *, int, size_type, const char *, __builtin_va_list);
+# 1 "parameter-identity-builtin-library.c" 2
+int builtin_first(const char *f, __builtin_va_list ap) {
+  return __builtin___vprintf_chk(1, f, ap) + __vprintf_chk(1, f, ap);
+}
+int library_first(char *d, const char *f, __builtin_va_list ap) {
+  return __vsprintf_chk(d, 1, 8, f, ap) + __builtin___vsprintf_chk(d, 1, 8, f, ap);
+}
+#elif defined(BAD_TYPE)
 // Sema removes builtin authority from this incompatible library declaration.
 extern double strlen(double);
 #ifdef LIBRARY_FIRST

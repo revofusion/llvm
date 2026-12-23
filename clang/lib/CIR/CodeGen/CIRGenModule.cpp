@@ -8323,6 +8323,8 @@ static bool areSystemAsmRedirectCompatibleFunctionTypes(const ASTContext &ctx,
 static bool areConstOverloadCompatibleFunctionTypes(const ASTContext &ctx,
                                                     QualType lhsTy,
                                                     QualType rhsTy) {
+  if (ctx.hasSameFunctionTypeIgnoringExceptionSpec(lhsTy, rhsTy))
+    return true;
   const auto *lfp = lhsTy->getAs<FunctionProtoType>();
   const auto *rfp = rhsTy->getAs<FunctionProtoType>();
   if (!lfp || !rfp)
@@ -8417,7 +8419,9 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
               if (!decl->getIdentifier() ||
                   decl->getName() != effectiveMangledName)
                 return false;
-              return isExactAsmRedirect(getEffectiveAsmLabel(decl));
+              const AsmLabelAttr *label = getEffectiveAsmLabel(decl);
+              return label ? isExactAsmRedirect(label)
+                           : decl->hasExternalFormalLinkage();
             };
         const auto isMatchingPrefixedBuiltin = [&](const FunctionDecl *decl,
                                                    unsigned builtinID) {
@@ -8429,8 +8433,11 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
             return false;
           const unsigned libID =
               astContext.BuiltinInfo.getLibraryAlias(builtinID);
-          return libID != 0 &&
-                 astContext.BuiltinInfo.getName(libID) == effectiveMangledName;
+          // The library function of a fortified builtin is not a builtin itself.
+          return libID ? astContext.BuiltinInfo.getName(libID) ==
+                             effectiveMangledName
+                       : astContext.BuiltinInfo.getName(builtinID) ==
+                             ("__builtin_" + effectiveMangledName).str();
         };
 
         const mlir::Operation *existingEntry = getGlobalValue(mangledName);
