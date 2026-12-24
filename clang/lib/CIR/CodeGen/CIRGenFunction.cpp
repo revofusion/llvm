@@ -1726,7 +1726,8 @@ void CIRGenFunction::instantiateIndirectGotoBlock() {
   // `&&label` / `goto *p`.
   indirectGotoTargetAddr = createTempAlloca(
       voidPtrTy, getPointerAlign(), builder.getUnknownLoc(),
-      "__indirect_goto_target");
+      "__indirect_goto_target", /*arraySize=*/nullptr, /*alloca=*/nullptr,
+      builder.getBestAllocaInsertPoint(getCurFunctionEntryBlock()));
   mlir::Region *targetRegion = builder.getBlock()->getParent();
   if (auto func = mlir::dyn_cast_or_null<cir::FuncOp>(curFn))
     if (!func.getBody().empty())
