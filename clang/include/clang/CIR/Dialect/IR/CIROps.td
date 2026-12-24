@@ -4101,7 +4101,7 @@ def CIR_GetElementOp : CIR_Op<"get_element", [
 
 def CIR_OptionalPriorityAttr : OptionalAttr<
   DefaultValuedAttr<
-    ConfinedAttr<I32Attr, [IntMinValue<101>, IntMaxValue<65535>]>,
+    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<65535>]>,
     "65535"
   >
 >;
@@ -4120,7 +4120,6 @@ def CIR_CallingConv : CIR_I32EnumAttr<"CallingConv", "calling convention", [
 def CIR_FuncOp : CIR_Op<"func", [
   AutomaticAllocationScope, CallableOpInterface, FunctionOpInterface,
   DeclareOpInterfaceMethods<CIRGlobalValueInterface>,
-  HasAtMostOneOfAttrs<["global_ctor_priority", "global_dtor_priority"]>,
   IsolatedFromAbove
 ]> {
   let summary = "Declare or define a function";

@@ -162,6 +162,14 @@ cir.func @global_dtor_with_priority() global_dtor(201) {
 // CHECK:   cir.return
 // CHECK: }
 
+cir.func @global_ctor_and_dtor() global_ctor(0) global_dtor(100) {
+  cir.return
+}
+
+// CHECK: cir.func @global_ctor_and_dtor() global_ctor(0) global_dtor(100) {
+// CHECK:   cir.return
+// CHECK: }
+
 }
 
 !rec_Foo = !cir.struct<"Foo" {!s32i}>

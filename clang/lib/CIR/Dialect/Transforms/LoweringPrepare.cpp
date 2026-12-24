@@ -2587,7 +2587,7 @@ void LoweringPreparePass::runOnOp(mlir::Operation *op) {
   } else if (auto fnOp = dyn_cast<cir::FuncOp>(op)) {
     if (auto globalCtor = fnOp.getGlobalCtorPriority())
       globalCtorList.emplace_back(fnOp.getName(), globalCtor.value());
-    else if (auto globalDtor = fnOp.getGlobalDtorPriority())
+    if (auto globalDtor = fnOp.getGlobalDtorPriority())
       globalDtorList.emplace_back(fnOp.getName(), globalDtor.value());
 
     if (mlir::Attribute attr =

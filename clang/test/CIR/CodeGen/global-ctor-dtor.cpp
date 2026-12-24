@@ -36,10 +36,25 @@ void foo4(void) {
 
 // CIR-BEFORE-LPP: cir.func {{.*}} @_Z4foo4v() global_dtor(789)
 
-// CIR-AFTER: module @{{.*}} attributes {cir.global_ctors = [#cir.global_ctor<"_Z3foov", 65535>, #cir.global_ctor<"_Z4foo2v", 777>], cir.global_dtors = [#cir.global_dtor<"_Z4foo3v", 65535>, #cir.global_dtor<"_Z4foo4v", 789>]
+// One function can be both, and priorities up to 100 are only reserved.
+void foo5(void) __attribute__((constructor, destructor(790)));
+void foo5(void) {
+  bar();
+}
 
-// LLVM: @llvm.global_ctors = appending global [2 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_Z3foov, ptr null }, { i32, ptr, ptr } { i32 777, ptr @_Z4foo2v, ptr null }]
-// LLVM: @llvm.global_dtors = appending global [2 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_Z4foo3v, ptr null }, { i32, ptr, ptr } { i32 789, ptr @_Z4foo4v, ptr null }]
+// CIR-BEFORE-LPP: cir.func {{.*}} @_Z4foo5v() global_ctor global_dtor(790)
 
-// OGCG: @llvm.global_ctors = appending global [2 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_Z3foov, ptr null }, { i32, ptr, ptr } { i32 777, ptr @_Z4foo2v, ptr null }]
-// OGCG: @llvm.global_dtors = appending global [2 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_Z4foo3v, ptr null }, { i32, ptr, ptr } { i32 789, ptr @_Z4foo4v, ptr null }]
+void foo6(void) __attribute__((constructor(0), destructor(100)));
+void foo6(void) {
+  bar();
+}
+
+// CIR-BEFORE-LPP: cir.func {{.*}} @_Z4foo6v() global_ctor(0) global_dtor(100)
+
+// CIR-AFTER: module @{{.*}} attributes {cir.global_ctors = [#cir.global_ctor<"_Z3foov", 65535>, #cir.global_ctor<"_Z4foo2v", 777>, #cir.global_ctor<"_Z4foo5v", 65535>, #cir.global_ctor<"_Z4foo6v", 0>], cir.global_dtors = [#cir.global_dtor<"_Z4foo3v", 65535>, #cir.global_dtor<"_Z4foo4v", 789>, #cir.global_dtor<"_Z4foo5v", 790>, #cir.global_dtor<"_Z4foo6v", 100>]
+
+// LLVM: @llvm.global_ctors = appending global [4 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_Z3foov, ptr null }, { i32, ptr, ptr } { i32 777, ptr @_Z4foo2v, ptr null }, { i32, ptr, ptr } { i32 65535, ptr @_Z4foo5v, ptr null }, { i32, ptr, ptr } { i32 0, ptr @_Z4foo6v, ptr null }]
+// LLVM: @llvm.global_dtors = appending global [4 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_Z4foo3v, ptr null }, { i32, ptr, ptr } { i32 789, ptr @_Z4foo4v, ptr null }, { i32, ptr, ptr } { i32 790, ptr @_Z4foo5v, ptr null }, { i32, ptr, ptr } { i32 100, ptr @_Z4foo6v, ptr null }]
+
+// OGCG: @llvm.global_ctors = appending global [4 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_Z3foov, ptr null }, { i32, ptr, ptr } { i32 777, ptr @_Z4foo2v, ptr null }, { i32, ptr, ptr } { i32 65535, ptr @_Z4foo5v, ptr null }, { i32, ptr, ptr } { i32 0, ptr @_Z4foo6v, ptr null }]
+// OGCG: @llvm.global_dtors = appending global [4 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @_Z4foo3v, ptr null }, { i32, ptr, ptr } { i32 789, ptr @_Z4foo4v, ptr null }, { i32, ptr, ptr } { i32 790, ptr @_Z4foo5v, ptr null }, { i32, ptr, ptr } { i32 100, ptr @_Z4foo6v, ptr null }]
