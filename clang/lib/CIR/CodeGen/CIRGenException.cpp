@@ -619,12 +619,11 @@ CIRGenFunction::emitCXXTryStmt(const CXXTryStmt &s,
     //   reaches the end of a handler of the function-try-block of a
     //   constructor or destructor.
 
-    // It is important that we only do this on fallthrough and not on return.
-    // If the handler ends in a throw, the builder is in a new block without
-    // predecessors.
-    mlir::Block *fallthrough = builder.getInsertionBlock();
-    if (doImplicitRethrow &&
-        (fallthrough->isEntryBlock() || !fallthrough->hasNoPredecessors()))
+    // Classic codegen skips this if there is no insertion point. Here the
+    // builder always has one: after a throw it is in a new block, which can
+    // still be reached through a label. `cir.goto` isn't an edge between blocks
+    // yet, so that can't be ruled out. In a dead block the rethrow is harmless.
+    if (doImplicitRethrow)
       cgm.getCXXABI().emitRethrow(*this, /*isNoReturn=*/true);
 
     // Fall out through the catch cleanups.
