@@ -265,3 +265,29 @@ void cleanup_const_partial() { new Throws[5]{1, 2, 3}; }
 // OGCG:   call void @_ZN6ThrowsD1Ev(ptr {{[^,]*}} %[[INIT_ELT]])
 // OGCG:   call void @_ZdaPv(ptr noundef %[[ALLOC]])
 // OGCG:   resume { ptr, i32 }
+
+// Every initialiser of a multi-dimensional array new stands for a row, but the
+// cleanup steps through single objects: its bounds point to Throws, not to
+// arrays of it.
+
+void cleanup_rows() { new Throws[2][2]{{1, 2}, {3, 4}}; }
+
+// CIR-LABEL: cir.func{{.*}} @_Z12cleanup_rowsv(
+// CIR:   %[[ROW0:.*]] = cir.cast bitcast %{{.*}} : !cir.ptr<!void> -> !cir.ptr<!cir.array<!rec_Throws x 2>>
+// CIR:   %[[FIRST:.*]] = cir.cast bitcast %[[ROW0]] : !cir.ptr<!cir.array<!rec_Throws x 2>> -> !cir.ptr<!rec_Throws>
+// CIR:   %[[BEGIN0:.*]] = cir.cast bitcast %[[ROW0]] : !cir.ptr<!cir.array<!rec_Throws x 2>> -> !cir.ptr<!rec_Throws>
+// CIR:   cir.store align(8) %[[BEGIN0]], %[[INIT_END:.*]] : !cir.ptr<!rec_Throws>, !cir.ptr<!cir.ptr<!rec_Throws>>
+// CIR:   %[[ROW1:.*]] = cir.ptr_stride %[[ROW0]], %{{.*}} : (!cir.ptr<!cir.array<!rec_Throws x 2>>, !s32i)
+// CIR:   %[[BEGIN1:.*]] = cir.cast bitcast %[[ROW1]] : !cir.ptr<!cir.array<!rec_Throws x 2>> -> !cir.ptr<!rec_Throws>
+// CIR:   cir.store align(8) %[[BEGIN1]], %[[INIT_END]] : !cir.ptr<!rec_Throws>, !cir.ptr<!cir.ptr<!rec_Throws>>
+// CIR:   %[[END:.*]] = cir.load align(8) %[[INIT_END]] : !cir.ptr<!cir.ptr<!rec_Throws>>, !cir.ptr<!rec_Throws>
+// CIR:   cir.cmp ne %[[END]], %[[FIRST]] : !cir.ptr<!rec_Throws>
+// CIR:   cir.call @_ZdaPv(
+
+// LLVM-LABEL: define{{.*}} void @_Z12cleanup_rowsv(
+// LLVM-COUNT-4: invoke void @_ZN6ThrowsC1Ei(
+// LLVM: call void @_ZdaPv(
+
+// OGCG-LABEL: define{{.*}} void @_Z12cleanup_rowsv(
+// OGCG-COUNT-4: invoke void @_ZN6ThrowsC1Ei(
+// OGCG: call void @_ZdaPv(
