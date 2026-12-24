@@ -738,7 +738,7 @@ mlir::LogicalResult CIRGenFunction::emitReturnStmt(const ReturnStmt &s) {
   if (!createNewScope) {
     handleReturnVal();
   } else {
-    FullExprCleanupScope fullExprScope(*this, rv);
+    FullExprCleanupScope fullExprScope(*this);
     handleReturnVal();
   }
 

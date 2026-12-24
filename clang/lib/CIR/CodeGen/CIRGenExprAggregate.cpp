@@ -574,7 +574,9 @@ public:
     mlir::Location loc = cgf.getLoc(e->getSourceRange());
 
     CIRGenFunction::OpaqueValueMapping binding(cgf, e);
-    CIRGenFunction::ConditionalEvaluation eval(cgf);
+    mlir::Value condV = cgf.emitOpOnBoolExpr(loc, e->getCond());
+    CIRGenFunction::ConditionalEvaluation eval(
+        cgf, {e->getTrueExpr(), e->getFalseExpr()});
 
     // Save whether the destination's lifetime is externally managed.
     bool isExternallyDestructed = dest.isExternallyDestructed();
@@ -583,8 +585,8 @@ public:
         e->getType().isDestructedType() == QualType::DK_nontrivial_c_struct;
     isExternallyDestructed |= destructNonTrivialCStruct;
 
-    cir::IfOp conditional = cgf.emitIfOnBoolExpr(
-        e->getCond(),
+    cir::IfOp conditional = cgf.emitIf(
+        condV,
         /*thenBuilder=*/
         [&](mlir::OpBuilder &b, mlir::Location loc) {
           eval.beginEvaluation();
@@ -1195,7 +1197,7 @@ void AggExprEmitter::VisitLambdaExpr(LambdaExpr *e) {
 }
 
 void AggExprEmitter::VisitExprWithCleanups(ExprWithCleanups *e) {
-  CIRGenFunction::FullExprCleanupScope fullExprScope(cgf, e->getSubExpr());
+  CIRGenFunction::FullExprCleanupScope fullExprScope(cgf);
   Visit(e->getSubExpr());
 }
 

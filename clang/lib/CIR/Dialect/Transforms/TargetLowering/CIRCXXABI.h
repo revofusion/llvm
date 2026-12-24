@@ -137,33 +137,32 @@ public:
                          mlir::OpBuilder &builder) const = 0;
 
   /// Read the array cookie for a dynamically-allocated array whose first
-  /// element is at \p elementPtr. Returns the number of elements, the
+  /// element is at \p elementPtr and whose element type has the source
+  /// alignment \p elementAlign. Returns the number of elements, the
   /// original allocation pointer (before the cookie) as a void*, and the
   /// cookie size in bytes. Delegates to getArrayCookieSizeImpl and
   /// readArrayCookieImpl.
   void readArrayCookie(mlir::Location loc, mlir::Value elementPtr,
-                       const mlir::DataLayout &dataLayout,
+                       clang::CharUnits elementAlign,
                        CIRBaseBuilderTy &builder, mlir::Value &numElements,
                        mlir::Value &allocPtr,
                        clang::CharUnits &cookieSize) const;
 
 protected:
   /// Returns the cookie size in bytes for a dynamically-allocated array of
-  /// elements with the given type. Only called when a cookie is required.
+  /// elements with the given alignment. Only called when a cookie is required.
   virtual clang::CharUnits
-  getArrayCookieSizeImpl(mlir::Type elementType,
-                         const mlir::DataLayout &dataLayout) const = 0;
+  getArrayCookieSizeImpl(clang::CharUnits elementAlign) const = 0;
 
   /// Reads the element count from an array cookie. \p allocPtr is a byte
   /// pointer to the start of the allocation (the beginning of the cookie).
   /// \p cookieSize is the value returned by getArrayCookieSizeImpl.
   /// \p cookieAlignment is the alignment at the cookie start, derived from
-  /// the element type's ABI alignment.
+  /// the element type's alignment.
   virtual mlir::Value readArrayCookieImpl(mlir::Location loc,
                                           mlir::Value allocPtr,
                                           clang::CharUnits cookieSize,
                                           clang::CharUnits cookieAlignment,
-                                          const mlir::DataLayout &dataLayout,
                                           CIRBaseBuilderTy &builder) const = 0;
 };
 

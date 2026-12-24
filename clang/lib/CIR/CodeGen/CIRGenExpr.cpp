@@ -1492,11 +1492,14 @@ CIRGenFunction::emitArraySubscriptExpr(const clang::ArraySubscriptExpr *e) {
 
   // The index must always be an integer, which is not an aggregate.  Emit it
   // in lexical order (this complexity is, sadly, required by C++17).
-  assert((e->getIdx() == e->getLHS() || e->getIdx() == e->getRHS()) &&
-         "index was neither LHS nor RHS");
-
-  auto emitIdxAfterBase = [&](bool promote) -> mlir::Value {
-    mlir::Value idx = emitScalarExpr(e->getIdx());
+  mlir::Value idxPre = e->getLHS() == e->getIdx() ? emitScalarExpr(e->getIdx())
+                                                  : mlir::Value{};
+  auto emitIdxAfterBase = [&, idxPre](bool promote) -> mlir::Value {
+    mlir::Value idx = idxPre;
+    if (e->getLHS() != e->getIdx()) {
+      assert(e->getRHS() == e->getIdx() && "index was neither LHS nor RHS");
+      idx = emitScalarExpr(e->getIdx());
+    }
 
     assert(!cir::MissingFeatures::sanitizers());
 
@@ -1525,8 +1528,8 @@ CIRGenFunction::emitArraySubscriptExpr(const clang::ArraySubscriptExpr *e) {
   // with this subscript.
   if (e->getBase()->getType()->isSubscriptableVectorType() &&
       !isa<ExtVectorElementExpr>(e->getBase())) {
-    const mlir::Value idx = emitIdxAfterBase(/*promote=*/false);
     const LValue lv = emitLValue(e->getBase());
+    const mlir::Value idx = emitIdxAfterBase(/*promote=*/false);
     return LValue::makeVectorElt(lv.getAddress(), idx, e->getBase()->getType(),
                                  lv.getBaseInfo());
   }
@@ -1538,11 +1541,10 @@ CIRGenFunction::emitArraySubscriptExpr(const clang::ArraySubscriptExpr *e) {
     return {};
   }
 
-  mlir::Value idx = emitIdxAfterBase(/*promote=*/true);
-
   // Handle the extvector case we ignored above.
   if (isa<ExtVectorElementExpr>(e->getBase())) {
     const LValue lv = emitLValue(e->getBase());
+    mlir::Value idx = emitIdxAfterBase(/*promote=*/true);
     Address addr = emitExtVectorElementLValue(lv, cgm.getLoc(e->getExprLoc()));
 
     QualType elementType = lv.getType()->castAs<VectorType>()->getElementType();
@@ -1560,6 +1562,7 @@ CIRGenFunction::emitArraySubscriptExpr(const clang::ArraySubscriptExpr *e) {
     // it.  It needs to be emitted first in case it's what captures
     // the VLA bounds.
     Address addr = emitPointerWithAlignment(e->getBase());
+    mlir::Value idx = emitIdxAfterBase(/*promote=*/true);
 
     // The element count here is the total number of non-VLA elements.
     mlir::Value numElements = getVLASize(vla).numElts;
@@ -1589,6 +1592,7 @@ CIRGenFunction::emitArraySubscriptExpr(const clang::ArraySubscriptExpr *e) {
       arrayLV = emitArraySubscriptExpr(ase);
     else
       arrayLV = emitLValue(array);
+    mlir::Value idx = emitIdxAfterBase(/*promote=*/true);
 
     // Propagate the alignment from the array itself to the result.
     const Address addr = emitArraySubscriptPtr(
@@ -1611,6 +1615,7 @@ CIRGenFunction::emitArraySubscriptExpr(const clang::ArraySubscriptExpr *e) {
 
   LValueBaseInfo eltBaseInfo;
   const Address ptrAddr = emitPointerWithAlignment(e->getBase(), &eltBaseInfo);
+  mlir::Value idx = emitIdxAfterBase(/*promote=*/true);
   // Propagate the alignment from the array itself to the result.
   const Address addxr = emitArraySubscriptPtr(
       *this, cgm.getLoc(e->getBeginLoc()), cgm.getLoc(e->getEndLoc()), ptrAddr,
@@ -3054,25 +3059,35 @@ mlir::LogicalResult CIRGenFunction::emitIfOnBoolExpr(const Expr *cond,
                                       resElse.succeeded());
 }
 
+/// Generate one fused location that has either 2 or 4 total locations,
+/// depending on else's availability.
+static mlir::Location getIfLoc(mlir::Location thenLoc,
+                               std::optional<mlir::Location> elseLoc) {
+  SmallVector<mlir::Location, 2> ifLocs{thenLoc};
+  if (elseLoc)
+    ifLocs.push_back(*elseLoc);
+  return mlir::FusedLoc::get(thenLoc.getContext(), ifLocs);
+}
+
 /// Emit an `if` on a boolean condition, filling `then` and `else` into
 /// appropriated regions.
 cir::IfOp CIRGenFunction::emitIfOnBoolExpr(
     const clang::Expr *cond, BuilderCallbackRef thenBuilder,
     mlir::Location thenLoc, BuilderCallbackRef elseBuilder,
     std::optional<mlir::Location> elseLoc) {
-  // Attempt to be as accurate as possible with IfOp location, generate
-  // one fused location that has either 2 or 4 total locations, depending
-  // on else's availability.
-  SmallVector<mlir::Location, 2> ifLocs{thenLoc};
-  if (elseLoc)
-    ifLocs.push_back(*elseLoc);
-  mlir::Location loc = mlir::FusedLoc::get(&getMLIRContext(), ifLocs);
+  mlir::Value condV = emitOpOnBoolExpr(getIfLoc(thenLoc, elseLoc), cond);
+  return emitIf(condV, thenBuilder, thenLoc, elseBuilder, elseLoc);
+}
 
-  // Emit the code with the fully general case.
-  mlir::Value condV = emitOpOnBoolExpr(loc, cond);
-  cir::IfOp ifOp = cir::IfOp::create(builder, loc, condV, elseLoc.has_value(),
-                                     /*thenBuilder=*/thenBuilder,
-                                     /*elseBuilder=*/elseBuilder);
+cir::IfOp CIRGenFunction::emitIf(mlir::Value cond,
+                                 BuilderCallbackRef thenBuilder,
+                                 mlir::Location thenLoc,
+                                 BuilderCallbackRef elseBuilder,
+                                 std::optional<mlir::Location> elseLoc) {
+  cir::IfOp ifOp =
+      cir::IfOp::create(builder, getIfLoc(thenLoc, elseLoc), cond,
+                        elseLoc.has_value(), /*thenBuilder=*/thenBuilder,
+                        /*elseBuilder=*/elseBuilder);
   terminateStructuredRegionBody(ifOp.getThenRegion(), thenLoc);
   assert((elseLoc.has_value() || ifOp.getElseRegion().empty()) &&
          "else region created with no else location");
@@ -3093,29 +3108,6 @@ mlir::Value CIRGenFunction::emitOpOnBoolExpr(mlir::Location loc,
   // we can make CIR based diagnostics misleading.
   //  cir.ternary(!x, t, f) -> cir.ternary(x, f, t)
   assert(!cir::MissingFeatures::shouldReverseUnaryCondOnBoolExpr());
-
-  if (const ConditionalOperator *condOp = dyn_cast<ConditionalOperator>(cond)) {
-    Expr *trueExpr = condOp->getTrueExpr();
-    Expr *falseExpr = condOp->getFalseExpr();
-    mlir::Value condV = emitOpOnBoolExpr(loc, condOp->getCond());
-
-    mlir::Value ternaryOpRes =
-        cir::TernaryOp::create(
-            builder, loc, condV, /*thenBuilder=*/
-            [this, trueExpr](mlir::OpBuilder &b, mlir::Location loc) {
-              mlir::Value lhs = emitScalarExpr(trueExpr);
-              cir::YieldOp::create(b, loc, lhs);
-            },
-            /*elseBuilder=*/
-            [this, falseExpr](mlir::OpBuilder &b, mlir::Location loc) {
-              mlir::Value rhs = emitScalarExpr(falseExpr);
-              cir::YieldOp::create(b, loc, rhs);
-            })
-            .getResult();
-
-    return emitScalarConversion(ternaryOpRes, condOp->getType(),
-                                getContext().BoolTy, condOp->getExprLoc());
-  }
 
   if (isa<CXXThrowExpr>(cond)) {
     cgm.errorNYI("NYI");
@@ -3544,11 +3536,11 @@ CIRGenFunction::ConditionalInfo
 CIRGenFunction::emitConditionalBlocks(const AbstractConditionalOperator *e,
                                       const FuncTy &branchGenFunc) {
   ConditionalInfo info;
-  ConditionalEvaluation eval(*this);
   mlir::Location loc = getLoc(e->getSourceRange());
   CIRGenBuilderTy &builder = getBuilder();
 
   mlir::Value condV = emitOpOnBoolExpr(loc, e->getCond());
+  ConditionalEvaluation eval(*this, {e->getTrueExpr(), e->getFalseExpr()});
   SmallVector<mlir::OpBuilder::InsertPoint, 2> insertPoints{};
   mlir::Type yieldTy{};
 

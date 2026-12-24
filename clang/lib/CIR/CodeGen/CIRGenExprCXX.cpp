@@ -1598,10 +1598,8 @@ void CIRGenFunction::emitCXXDeleteExpr(const CXXDeleteExpr *e) {
     auto deleteParams = cir::UsualDeleteParamsAttr::get(
         builder.getContext(), udp.Size, hasAlignmentParameter,
         isTypeAwareAllocation(udp.TypeAwareDelete), udp.DestroyingDelete);
-    mlir::IntegerAttr elementAlignment;
-    if (hasAlignmentParameter)
-      elementAlignment =
-          builder.getAlignmentAttr(getContext().getTypeAlignInChars(deleteTy));
+    mlir::IntegerAttr elementAlignment =
+        builder.getAlignmentAttr(getContext().getTypeAlignInChars(deleteTy));
 
     mlir::FlatSymbolRefAttr elementDtor;
     bool hasThrowingDtor = false;

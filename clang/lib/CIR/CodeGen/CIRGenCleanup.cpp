@@ -82,25 +82,28 @@ private:
   llvm::DenseMap<const MaterializeTemporaryExpr *, uint64_t> &materialized;
 };
 
-/// Return true if the expression tree contains an AbstractConditionalOperator
-/// (ternary ?:), which is the only construct whose CIR codegen calls
-/// ConditionalEvaluation::beginEvaluation() and thus causes cleanups to be
-/// deferred via pushFullExprCleanup.  Logical &&/|| do NOT call
-/// beginEvaluation(); their branch-local cleanups are handled by LexicalScope.
-class ConditionalEvaluationFinder
-    : public RecursiveASTVisitor<ConditionalEvaluationFinder> {
-  bool foundConditional = false;
-
+/// Finds out whether emitting an expression creates a temporary with a
+/// destructor that lives until the end of the current full-expression.
+class DestructedTemporaryFinder
+    : public RecursiveASTVisitor<DestructedTemporaryFinder> {
 public:
-  bool found() const { return foundConditional; }
+  bool VisitCXXBindTemporaryExpr(CXXBindTemporaryExpr *) { return false; }
 
-  bool VisitAbstractConditionalOperator(AbstractConditionalOperator *) {
-    foundConditional = true;
-    return false;
+  // Default arguments and initializers aren't children of the expression that
+  // evaluates them.
+  bool VisitCXXDefaultArgExpr(CXXDefaultArgExpr *e) {
+    return TraverseStmt(e->getExpr());
+  }
+  bool VisitCXXDefaultInitExpr(CXXDefaultInitExpr *e) {
+    return TraverseStmt(e->getExpr());
   }
 
   // Don't cross evaluation-context boundaries.
-  bool TraverseLambdaExpr(LambdaExpr *) { return true; }
+  bool TraverseLambdaExpr(LambdaExpr *e) {
+    return llvm::all_of(e->capture_inits(),
+                        [&](Expr *init) { return TraverseStmt(init); });
+  }
+  bool TraverseExprWithCleanups(ExprWithCleanups *) { return true; }
   bool TraverseBlockExpr(BlockExpr *) { return true; }
   bool TraverseStmtExpr(StmtExpr *) { return true; }
 };
@@ -1158,30 +1161,6 @@ void CIRGenFunction::initFullExprCleanupWithFlag(Address activeFlag) {
   cleanup.setTestFlagInEHCleanup(cleanup.isEHCleanup());
 }
 
-CIRGenFunction::FullExprCleanupScope::FullExprCleanupScope(CIRGenFunction &cgf,
-                                                           const Expr *subExpr)
-    : cgf(cgf), cleanups(cgf), scope(nullptr),
-      deferredCleanupStackSize(cgf.deferredConditionalCleanupStack.size()),
-      fullExprTemporariesSize(cgf.fullExprTemporaries.size()) {
-
-  assert(subExpr && "ExprWithCleanups always has a sub-expression");
-  ConditionalEvaluationFinder finder;
-  finder.TraverseStmt(const_cast<Expr *>(subExpr));
-  if (finder.found()) {
-    mlir::Location loc = cgf.getLoc(subExpr->getSourceRange());
-    cir::CleanupKind cleanupKind = cgf.getLangOpts().Exceptions
-                                       ? cir::CleanupKind::All
-                                       : cir::CleanupKind::Normal;
-    scope = cir::CleanupScopeOp::create(
-        cgf.builder, loc, cleanupKind,
-        /*bodyBuilder=*/
-        [&](mlir::OpBuilder &b, mlir::Location loc) {},
-        /*cleanupBuilder=*/
-        [&](mlir::OpBuilder &b, mlir::Location loc) {});
-    cgf.builder.setInsertionPointToEnd(&scope.getBodyRegion().front());
-  }
-}
-
 /// If the alloca that backs \p addr is currently nested inside the body
 /// region of \p scope, hoist it, and any cast chain leading to it, out of the
 // scope so the alloca dominates the scope's sibling cleanup region.
@@ -1229,13 +1208,55 @@ static void hoistAllocaOutOfCleanupScope(CIRGenFunction &cgf, Address addr,
   }
 }
 
-/// End the temporaries without a destructor of this full-expression.
-void CIRGenFunction::FullExprCleanupScope::endTemporaries() {
-  while (cgf.fullExprTemporaries.size() > fullExprTemporariesSize) {
-    cir::AllocaOp alloca =
-        cgf.fullExprTemporaries.pop_back_val().getUnderlyingAllocaOp();
-    cir::LifetimeEndOp::create(cgf.builder, alloca.getLoc(), alloca);
+namespace {
+/// Destroys the temporaries that the branches of one outermost conditional
+/// expression created. It is entered before the conditional, so that they are
+/// destroyed after every temporary that was created later and before every one
+/// that was created earlier.
+struct DestroyConditionalTemporaries final : EHScopeStack::Cleanup {
+  explicit DestroyConditionalTemporaries(size_t firstEntry)
+      : firstEntry(firstEntry) {}
+
+  size_t firstEntry;
+
+  void emit(CIRGenFunction &cgf, Flags flags) override {
+    CIRGenBuilderTy &builder = cgf.getBuilder();
+    auto scope = cast<cir::CleanupScopeOp>(
+        builder.getInsertionBlock()->getParentOp());
+    while (cgf.deferredConditionalCleanupStack.size() > firstEntry) {
+      CIRGenFunction::PendingCleanupEntry entry =
+          cgf.deferredConditionalCleanupStack.pop_back_val();
+      // If the alloca that backs the address was created inside the body region
+      // of the scope, hoist it out so it dominates the cleanup region.
+      hoistAllocaOutOfCleanupScope(cgf, entry.addr, scope);
+      mlir::Value flag = builder.createLoad(scope.getLoc(), entry.activeFlag);
+      cir::IfOp cleanupGuard = cir::IfOp::create(
+          builder, scope.getLoc(), flag, /*withElseRegion=*/false,
+          [&](mlir::OpBuilder &b, mlir::Location loc) {
+            cgf.emitDestroy(entry.addr, entry.type, entry.destroyer);
+            builder.createYield(loc);
+          });
+      if (entry.conditionalIdentities)
+        cleanupGuard.setAstConditionalCleanupIdentitiesAttr(
+            entry.conditionalIdentities);
+    }
   }
+};
+} // namespace
+
+CIRGenFunction::ConditionalEvaluation::ConditionalEvaluation(
+    CIRGenFunction &cgf, ArrayRef<const Expr *> branches)
+    : cgf(cgf) {
+  if (!cgf.isInConditionalBranch()) {
+    hasCleanup = llvm::any_of(branches, [](const Expr *branch) {
+      return !DestructedTemporaryFinder().TraverseStmt(
+          const_cast<Expr *>(branch));
+    });
+    if (hasCleanup)
+      cgf.ehStack.pushCleanup<DestroyConditionalTemporaries>(
+          NormalAndEHCleanup, cgf.deferredConditionalCleanupStack.size());
+  }
+  insertPt = cgf.builder.saveInsertionPoint();
 }
 
 void CIRGenFunction::FullExprCleanupScope::exit(
@@ -1243,119 +1264,13 @@ void CIRGenFunction::FullExprCleanupScope::exit(
   assert(!exited && "FullExprCleanupScope::exit called twice");
   exited = true;
 
-  size_t oldSize = deferredCleanupStackSize;
-  bool hasDeferredCleanups =
-      cgf.deferredConditionalCleanupStack.size() > oldSize;
+  cleanups.forceCleanup(valuesToReload);
 
-  if (!scope) {
-    cgf.deferredConditionalCleanupStack.truncate(oldSize);
-    cleanups.forceCleanup(valuesToReload);
-    endTemporaries();
-    return;
-  }
-
-  // Spill any values that callers need after the scope is closed.
-  SmallVector<Address> tempAllocas;
-  for (mlir::Value *valPtr : valuesToReload) {
-    mlir::Value val = *valPtr;
-    if (!val) {
-      tempAllocas.push_back(Address::invalid());
-      continue;
-    }
-    Address temp = cgf.createDefaultAlignTempAlloca(val.getType(), val.getLoc(),
-                                                    "tmp.exprcleanup");
-    tempAllocas.push_back(temp);
-    cgf.builder.createStore(val.getLoc(), val, temp);
-  }
-
-  // Pop any EH cleanups that were pushed during the expression but leave
-  // any lifetime-extended cleanups so that they can be promoted to the EH
-  // stack after we've finished emitting any deferred cleanups.
-  cleanups.forceCleanupExceptLifetimeExtended();
-
-  // Make sure the cleanup scope body region has a terminator.
-  {
-    mlir::OpBuilder::InsertionGuard guard(cgf.builder);
-    mlir::Block &lastBodyBlock = scope.getBodyRegion().back();
-    cgf.builder.setInsertionPointToEnd(&lastBodyBlock);
-    if (lastBodyBlock.empty() ||
-        !lastBodyBlock.back().hasTrait<mlir::OpTrait::IsTerminator>())
-      cgf.builder.createYield(scope.getLoc());
-  }
-
-  // Each deferred conditional cleanup will reference its addr from the
-  // sibling cleanup region we are about to fill.  If the alloca that backs
-  // that addr was created inside this scope's body region, hoist it out so it
-  // dominates the cleanup region.
-  if (hasDeferredCleanups) {
-    for (const PendingCleanupEntry &entry :
-         llvm::make_range(cgf.deferredConditionalCleanupStack.begin() + oldSize,
-                          cgf.deferredConditionalCleanupStack.end())) {
-      hoistAllocaOutOfCleanupScope(cgf, entry.addr, scope);
-    }
-  }
-  for (Address temporary :
-       llvm::drop_begin(cgf.fullExprTemporaries, fullExprTemporariesSize))
-    hoistAllocaOutOfCleanupScope(cgf, temporary, scope);
-
-  // Emit any deferred cleanups.
-  {
-    mlir::OpBuilder::InsertionGuard guard(cgf.builder);
-    mlir::Block &cleanupBlock = scope.getCleanupRegion().front();
-    cgf.builder.setInsertionPointToEnd(&cleanupBlock);
-
-    if (hasDeferredCleanups) {
-      for (const PendingCleanupEntry &entry : llvm::reverse(llvm::make_range(
-               cgf.deferredConditionalCleanupStack.begin() + oldSize,
-               cgf.deferredConditionalCleanupStack.end()))) {
-        if (entry.activeFlag.isValid()) {
-          // We may have hoisted this alloca out of the cleanup scope. If so,
-          // we will have also hoisted any casts between it and the address that
-          // we stored in the deferredConditionalCleanupStack. While I can't
-          // find a case where this actually happens, there is a theoretical
-          // possibility that we could have a second address that uses an
-          // alloca that has already been hoisted but a different cast chain.
-          // This assert guards against that possibility.
-          cir::AllocaOp alloca = entry.addr.getUnderlyingAllocaOp();
-          assert(alloca &&
-                 (alloca->getBlock() ==
-                  entry.addr.getPointer().getDefiningOp()->getBlock()) &&
-                 "alloca and cast are in different blocks");
-
-          mlir::Value flag =
-              cgf.builder.createLoad(scope.getLoc(), entry.activeFlag);
-          cir::IfOp cleanupGuard = cir::IfOp::create(
-              cgf.builder, scope.getLoc(), flag, /*withElseRegion=*/false,
-              [&](mlir::OpBuilder &b, mlir::Location loc) {
-                cgf.emitDestroy(entry.addr, entry.type, entry.destroyer);
-                cgf.builder.createYield(loc);
-              });
-          if (entry.conditionalIdentities)
-            cleanupGuard.setAstConditionalCleanupIdentitiesAttr(
-                entry.conditionalIdentities);
-        } else {
-          cgf.emitDestroy(entry.addr, entry.type, entry.destroyer);
-        }
-      }
-    }
-    endTemporaries();
-    cgf.builder.createYield(scope.getLoc());
-  }
-
-  cgf.deferredConditionalCleanupStack.truncate(oldSize);
-  cgf.builder.setInsertionPointAfter(scope);
-
-  // Promote any lifetime-extended cleanups onto the EH scope stack. The new
-  // cir.cleanup.scope ops created here will wrap any code in the enclosing
-  // scope, including reloads of any spilled values below, so the
-  // lifetime-extended destructors run at the correct point.
-  cleanups.forceLifetimeExtendedCleanups();
-
-  // Reload spilled values now that the builder is after the closed scope.
-  for (auto [addr, valPtr] : llvm::zip(tempAllocas, valuesToReload)) {
-    if (!addr.isValid())
-      continue;
-    *valPtr = cgf.builder.createLoad(valPtr->getLoc(), addr);
+  // End the temporaries without a destructor.
+  while (cgf.fullExprTemporaries.size() > fullExprTemporariesSize) {
+    cir::AllocaOp alloca =
+        cgf.fullExprTemporaries.pop_back_val().getUnderlyingAllocaOp();
+    cir::LifetimeEndOp::create(cgf.builder, alloca.getLoc(), alloca);
   }
 }
 
