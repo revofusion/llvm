@@ -31,7 +31,7 @@ vptr vptr_sub(vptr p) {
   // CIR: %[[ARG:.*]] = cir.alloca "p" {{.*}} init : !cir.ptr<!cir.ptr<!void>>
   // CIR: %[[RET:.*]] = cir.alloca "__retval" {{.*}} : !cir.ptr<!cir.ptr<!void>>
   // CIR: %[[ARG_LOAD:.*]] = cir.load {{.*}}%[[ARG]] : !cir.ptr<!cir.ptr<!void>>, !cir.ptr<!void>
-  // CIR: %[[OFFSET:.*]] = cir.const #cir.int<-2> : !s32i
+  // CIR: %[[OFFSET:.*]] = cir.const #cir.int<-2> : !s64i
   // CIR: %[[STRIDE:.*]] = cir.ptr_stride %[[ARG_LOAD]], %[[OFFSET]]
   // CIR: cir.store {{.*}}%[[STRIDE]], %[[RET]]
 
@@ -106,7 +106,7 @@ fptr fptr_sub(fptr p) {
   // CIR: %[[ARG:.*]] = cir.alloca "p" {{.*}} init :  !cir.ptr<!cir.ptr<!cir.func<(!s32i, !cir.double) -> !s32i>>>
   // CIR: %[[RET:.*]] = cir.alloca "__retval" {{.*}} :  !cir.ptr<!cir.ptr<!cir.func<(!s32i, !cir.double) -> !s32i>>>
   // CIR: %[[ARG_LOAD:.*]] = cir.load {{.*}}%[[ARG]] : !cir.ptr<!cir.ptr<!cir.func<(!s32i, !cir.double) -> !s32i>>>, !cir.ptr<!cir.func<(!s32i, !cir.double) -> !s32i>>
-  // CIR: %[[OFFSET:.*]] = cir.const #cir.int<-2> : !s32i
+  // CIR: %[[OFFSET:.*]] = cir.const #cir.int<-2> : !s64i
   // CIR: %[[STRIDE:.*]] = cir.ptr_stride %[[ARG_LOAD]], %[[OFFSET]]
   // CIR: cir.store {{.*}}%[[STRIDE]], %[[RET]]
 
