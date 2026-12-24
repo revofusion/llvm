@@ -2259,20 +2259,30 @@ static void pushTemporaryCleanup(CIRGenFunction &cgf,
         mlir::cast<cir::GlobalOp>(cgm.getAddrOfGlobalTemporary(m, e));
 
     // The destruction of the reference temporary is done in the dtor
-    // region of the global object it is associated with.
+    // region of the global object it is associated with. For a static local,
+    // that is the region of the cir.local_init that is being emitted.
     const auto *extendingDecl = cast<VarDecl>(m->getExtendingDecl());
-    cir::GlobalOp extendingGlobalOp = cgm.getOrCreateCIRGlobal(
-        extendingDecl, /*ty=*/nullptr, NotForDefinition);
-
     CIRGenBuilderTy &builder = cgm.getBuilder();
-    mlir::OpBuilder::InsertionGuard guard(builder);
-    assert(extendingGlobalOp.getDtorRegion().empty() &&
-           "extending global already has a dtor region");
-    mlir::Block *block =
-        builder.createBlock(&extendingGlobalOp.getDtorRegion());
-    builder.setInsertionPointToStart(block);
-
     mlir::Location loc = cgm.getLoc(m->getSourceRange());
+    mlir::OpBuilder::InsertionGuard guard(builder);
+    mlir::Region *dtorRegion;
+    if (extendingDecl->isStaticLocal()) {
+      mlir::Operation *parent = builder.getInsertionBlock()->getParentOp();
+      auto localInit = dyn_cast<cir::LocalInitOp>(parent);
+      if (!localInit)
+        localInit = parent->getParentOfType<cir::LocalInitOp>();
+      dtorRegion = &localInit.getDtorRegion();
+    } else {
+      dtorRegion = &cgm.getOrCreateCIRGlobal(extendingDecl, /*ty=*/nullptr,
+                                             NotForDefinition)
+                        .getDtorRegion();
+    }
+    // The last temporary is destroyed first.
+    if (dtorRegion->empty()) {
+      builder.createBlock(dtorRegion);
+      cir::YieldOp::create(builder, loc);
+    }
+    builder.setInsertionPointToStart(&dtorRegion->front());
     mlir::Value tempAddr = builder.createGetGlobal(globalOp);
 
     if (e->getType()->isArrayType()) {
@@ -2287,8 +2297,6 @@ static void pushTemporaryCleanup(CIRGenFunction &cgf,
       cir::FuncOp dtorFn = cgm.getAddrAndTypeOfCXXStructor(gd).second;
       builder.createCallOp(loc, dtorFn, mlir::ValueRange{tempAddr});
     }
-
-    cir::YieldOp::create(builder, loc);
     break;
   }
 

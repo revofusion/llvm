@@ -141,7 +141,7 @@ struct LoweringPreparePass
                                      mlir::Location loc, cir::GlobalOp guard);
   /// Handle the dtor region by registering destructor with __cxa_atexit.
   cir::FuncOp getOrCreateDtorFunc(CIRBaseBuilderTy &builder, cir::GlobalOp op,
-                                  mlir::Region &dtorRegion,
+                                  mlir::Block &dtorBlock,
                                   cir::CallOp &dtorCall,
                                   bool &isSyntheticDtorHelper);
   mlir::DictionaryAttr buildGlobalLifecycleIdentity(cir::GlobalOp owner,
@@ -356,11 +356,30 @@ struct LoweringPreparePass
     }
   }
 
+  /// Register the destructors in \p dtorRegion: of the variable and of the
+  /// temporaries that it extends, each starting with a cir.get_global.
   void emitGlobalGuardedDtorRegion(CIRBaseBuilderTy &builder,
                                    cir::GlobalOp global,
                                    mlir::Region &dtorRegion, bool tls,
                                    mlir::Block &entryBB,
                                    cir::FuncOp initHelper) {
+    // The object that is registered last is destroyed first.
+    mlir::Block &dtors = dtorRegion.front();
+    llvm::SmallVector<cir::GetGlobalOp> objects(
+        dtors.getOps<cir::GetGlobalOp>());
+    for (cir::GetGlobalOp object : llvm::reverse(llvm::drop_begin(objects))) {
+      mlir::Block *dtor = dtors.splitBlock(object);
+      builder.setInsertionPointToEnd(&dtors);
+      cir::YieldOp::create(builder, object.getLoc());
+      emitGlobalGuardedDtor(builder, global, *dtor, tls, entryBB, initHelper);
+      dtor->erase();
+    }
+    emitGlobalGuardedDtor(builder, global, dtors, tls, entryBB, initHelper);
+  }
+
+  void emitGlobalGuardedDtor(CIRBaseBuilderTy &builder, cir::GlobalOp global,
+                             mlir::Block &dtorBlock, bool tls,
+                             mlir::Block &entryBB, cir::FuncOp initHelper) {
     // Create a variable that binds the atexit to this shared object.
     builder.setInsertionPointToStart(&mlirModule.getBodyRegion().front());
     cir::GlobalOp handle = getOrCreateRuntimeVariable(
@@ -374,7 +393,7 @@ struct LoweringPreparePass
     cir::CallOp dtorCall;
     bool isSyntheticDtorHelper = false;
     cir::FuncOp dtorFunc = getOrCreateDtorFunc(
-        builder, global, dtorRegion, dtorCall, isSyntheticDtorHelper);
+        builder, global, dtorBlock, dtorCall, isSyntheticDtorHelper);
 
     // Create a runtime helper function:
     //    extern "C" int __cxa_atexit(void (*f)(void *), void *p, void *d);
@@ -412,7 +431,6 @@ struct LoweringPreparePass
                                        handle.getSymName());
     builder.createCallOp(dtorCall.getLoc(), fnAtExit, args);
     dtorCall->erase();
-    mlir::Block &dtorBlock = dtorRegion.front();
     entryBB.getOperations().splice(entryBB.end(), dtorBlock.getOperations(),
                                    dtorBlock.begin(),
                                    std::prev(dtorBlock.end()));
@@ -1185,7 +1203,7 @@ void LoweringPreparePass::attachGlobalDtorRegistration(
 }
 
 cir::FuncOp LoweringPreparePass::getOrCreateDtorFunc(
-    CIRBaseBuilderTy &builder, cir::GlobalOp op, mlir::Region &dtorRegion,
+    CIRBaseBuilderTy &builder, cir::GlobalOp op, mlir::Block &dtorBlock,
     cir::CallOp &dtorCall, bool &isSyntheticDtorHelper) {
   isSyntheticDtorHelper = false;
   mlir::OpBuilder::InsertionGuard guard(builder);
@@ -1194,9 +1212,7 @@ cir::FuncOp LoweringPreparePass::getOrCreateDtorFunc(
   cir::VoidType voidTy = builder.getVoidTy();
   auto voidPtrTy = cir::PointerType::get(voidTy);
 
-  // Look for operations in dtorBlock
-  mlir::Block &dtorBlock = dtorRegion.front();
-
+  // Look for operations in dtorBlock.
   // The first operation should be a get_global to retrieve the address
   // of the global variable we're destroying.
   auto opIt = dtorBlock.getOperations().begin();
@@ -1238,6 +1254,12 @@ cir::FuncOp LoweringPreparePass::getOrCreateDtorFunc(
 
   auto arrayAllocation = op->getAttrOfType<mlir::DictionaryAttr>(
       "ast_object_array_allocation");
+  // `op` can be a reference to the array.
+  if (!arrayAllocation)
+    if (auto array = symbolTables.lookupSymbolIn<cir::GlobalOp>(
+            mlirModule, ggop.getNameAttr()))
+      arrayAllocation = array->getAttrOfType<mlir::DictionaryAttr>(
+          "ast_object_array_allocation");
   auto arraySourceType =
       arrayAllocation
           ? arrayAllocation.getAs<mlir::ArrayAttr>("source_type")
@@ -1298,7 +1320,9 @@ cir::FuncOp LoweringPreparePass::getOrCreateDtorFunc(
   // Erase everything after the yield.
   dtorBlock.getOperations().erase(std::next(mlir::Block::iterator(finalYield)),
                                   dtorBlock.end());
-  dtorRegion.getBlocks().erase(std::next(dtorRegion.begin()), dtorRegion.end());
+  mlir::Region &dtorRegion = *dtorBlock.getParent();
+  dtorRegion.getBlocks().erase(std::next(mlir::Region::iterator(&dtorBlock)),
+                               dtorRegion.end());
 
   isSyntheticDtorHelper = true;
   return dtorFunc;

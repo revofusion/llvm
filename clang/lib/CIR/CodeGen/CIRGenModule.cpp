@@ -9609,6 +9609,7 @@ CIRGenModule::getAddrOfGlobalTemporary(const MaterializeTemporaryExpr *mte,
   gv.setInitialValueAttr(initialValue);
   gv.setLinkage(linkage);
   gv.setVisibility(getMLIRVisibilityFromCIRLinkage(linkage));
+  setObjectArrayAllocationMetadata(gv.getOperation(), materializedType);
   if (const auto *memberPointer =
           materializedType.getCanonicalType()->getAs<MemberPointerType>();
       memberPointer && memberPointer->isMemberFunctionPointer()) {

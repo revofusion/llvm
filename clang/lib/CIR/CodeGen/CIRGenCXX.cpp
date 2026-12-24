@@ -205,6 +205,13 @@ static void emitDeclDestroy(CIRGenFunction &cgf, const VarDecl *vd,
     block->erase();
     // Don't confuse lexical cleanup.
     builder.clearInsertionPoint();
+  } else if (block != &dtorRegion.front()) {
+    // The temporaries that the variable extends are destroyed after it.
+    mlir::Block &temporaries = dtorRegion.front();
+    temporaries.getOperations().splice(temporaries.begin(),
+                                       block->getOperations());
+    block->erase();
+    builder.clearInsertionPoint();
   } else {
     cir::YieldOp::create(builder, addr.getLoc());
   }
