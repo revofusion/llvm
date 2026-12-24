@@ -795,8 +795,7 @@ void CIRGenFunction::finishFunction(SourceLocation endLoc) {
   attachConditionalTemporaryCleanupIdentities();
 
   assert(deferredConditionalCleanupStack.empty() &&
-         "deferred conditional cleanups were not consumed by a "
-         "FullExprCleanupScope");
+         "deferred conditional cleanups were not consumed");
 }
 
 mlir::LogicalResult CIRGenFunction::emitFunctionBody(const clang::Stmt *body) {
@@ -1375,7 +1374,7 @@ LValue CIRGenFunction::emitLValue(const Expr *e) {
     return LValue();
   case Expr::ExprWithCleanupsClass: {
     const auto *cleanups = cast<ExprWithCleanups>(e);
-    FullExprCleanupScope scope(*this, cleanups->getSubExpr());
+    FullExprCleanupScope scope(*this);
     LValue lv = emitLValue(cleanups->getSubExpr());
     if (lv.isSimple()) {
       // Defend against branches out of gnu statement expressions surrounded by

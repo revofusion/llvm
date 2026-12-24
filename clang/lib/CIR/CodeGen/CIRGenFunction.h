@@ -39,6 +39,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/ScopedHashTable.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 namespace {
 class ScalarExprEmitter;
@@ -1251,9 +1252,11 @@ public:
       return nullptr;
     }
 
-    // Defer the cleanup until the FullExprCleanupScope exits. We can't push
-    // to the EH stack now because the ternary's inner LexicalScope would pop
-    // it prematurely.
+    // Leave the cleanup to the one that the outermost conditional pushed. We
+    // can't push to the EH stack now because the LexicalScope of the branch
+    // would pop it prematurely.
+    if (!outermostConditional->hasCleanup)
+      cgm.errorNYI("temporary that the search in a conditional missed");
     Address activeFlag = createCleanupActiveFlag();
     deferredConditionalCleanupStack.push_back(
         PendingCleanupEntry{kind, a..., activeFlag});
@@ -1432,18 +1435,22 @@ public:
   // Cleanup stack depth of the RunCleanupsScope that was pushed most recently.
   EHScopeStack::stable_iterator currentCleanupStackDepth = ehStack.stable_end();
 
+  class ConditionalEvaluation;
+
   class FullExprCleanupScope {
     CIRGenFunction &cgf;
+    /// A full-expression inside a branch, such as a default member
+    /// initializer, runs its cleanups at its own end.
+    llvm::SaveAndRestore<ConditionalEvaluation *> outermostConditional;
     RunCleanupsScope cleanups;
-    cir::CleanupScopeOp scope;
-    size_t deferredCleanupStackSize;
     size_t fullExprTemporariesSize;
     bool exited = false;
 
-    void endTemporaries();
-
   public:
-    FullExprCleanupScope(CIRGenFunction &cgf, const Expr *subExpr);
+    explicit FullExprCleanupScope(CIRGenFunction &cgf)
+        : cgf(cgf), outermostConditional(cgf.outermostConditional, nullptr),
+          cleanups(cgf),
+          fullExprTemporariesSize(cgf.fullExprTemporaries.size()) {}
 
     void exit(ArrayRef<mlir::Value *> valuesToReload = {});
 
@@ -2269,6 +2276,9 @@ public:
                              mlir::Location thenLoc,
                              BuilderCallbackRef elseBuilder,
                              std::optional<mlir::Location> elseLoc = {});
+  cir::IfOp emitIf(mlir::Value cond, BuilderCallbackRef thenBuilder,
+                   mlir::Location thenLoc, BuilderCallbackRef elseBuilder,
+                   std::optional<mlir::Location> elseLoc);
 
   mlir::Value emitOpOnBoolExpr(mlir::Location loc, const clang::Expr *cond);
 
@@ -2495,10 +2505,14 @@ public:
     mlir::OpBuilder::InsertPoint insertPt;
 
   public:
-    ConditionalEvaluation(CIRGenFunction &cgf)
-        : cgf(cgf), insertPt(cgf.builder.saveInsertionPoint()) {}
-    ConditionalEvaluation(CIRGenFunction &cgf, mlir::OpBuilder::InsertPoint ip)
-        : cgf(cgf), insertPt(ip) {}
+    /// Whether a cleanup destroys the temporaries of the branches.
+    bool hasCleanup = false;
+
+    /// Must be created after the condition has been emitted: the temporaries of
+    /// the condition are destroyed after those of \p branches, and the insertion
+    /// point has to be inside of their cleanup scopes.
+    ConditionalEvaluation(CIRGenFunction &cgf,
+                          ArrayRef<const Expr *> branches);
 
     void beginEvaluation() {
       assert(cgf.outermostConditional != this);

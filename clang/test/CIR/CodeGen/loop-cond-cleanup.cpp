@@ -253,10 +253,6 @@ void while_body_temp_ref() {
 // CIR:     } do {
 // CIR:       cir.if
 // CIR:       cir.cleanup.scope {
-// CIR:       } cleanup eh {
-// CIR:         cir.call @_ZN1SD1Ev({{.*}}) nothrow
-// CIR:       }
-// CIR:       cir.cleanup.scope {
 // CIR:       } cleanup all {
 // CIR:         cir.call @_ZN1SD1Ev({{.*}}) nothrow
 // CIR:       }
@@ -314,10 +310,6 @@ void for_body_temp_ref() {
 // CIR:     cir.for : cond {
 // CIR:     } body {
 // CIR:       cir.if
-// CIR:       cir.cleanup.scope {
-// CIR:       } cleanup eh {
-// CIR:         cir.call @_ZN1SD1Ev({{.*}}) nothrow
-// CIR:       }
 // CIR:       cir.cleanup.scope {
 // CIR:       } cleanup all {
 // CIR:         cir.call @_ZN1SD1Ev({{.*}}) nothrow
@@ -393,10 +385,6 @@ void do_body_temp_ref() {
 // CIR:   cir.scope {
 // CIR:     cir.do {
 // CIR:       cir.if
-// CIR:       cir.cleanup.scope {
-// CIR:       } cleanup eh {
-// CIR:         cir.call @_ZN1SD1Ev({{.*}}) nothrow
-// CIR:       }
 // CIR:       cir.cleanup.scope {
 // CIR:       } cleanup all {
 // CIR:         cir.call @_ZN1SD1Ev({{.*}}) nothrow

@@ -201,7 +201,7 @@ public:
     return Visit(die->getExpr());
   }
   mlir::Value VisitExprWithCleanups(ExprWithCleanups *e) {
-    CIRGenFunction::FullExprCleanupScope scope(cgf, e->getSubExpr());
+    CIRGenFunction::FullExprCleanupScope scope(cgf);
     mlir::Value complexVal = Visit(e->getSubExpr());
     // Defend against dominance problems caused by jumps out of expression
     // evaluation through the shared cleanup block.
@@ -1010,10 +1010,10 @@ mlir::Value ComplexExprEmitter::VisitAbstractConditionalOperator(
   // Bind the common expression if necessary.
   CIRGenFunction::OpaqueValueMapping binding(cgf, e);
 
-  CIRGenFunction::ConditionalEvaluation eval(cgf);
-
   Expr *cond = e->getCond()->IgnoreParens();
   mlir::Value condValue = cgf.evaluateExprAsBool(cond);
+  CIRGenFunction::ConditionalEvaluation eval(
+      cgf, {e->getTrueExpr(), e->getFalseExpr()});
 
   return cir::TernaryOp::create(
              builder, loc, condValue,
