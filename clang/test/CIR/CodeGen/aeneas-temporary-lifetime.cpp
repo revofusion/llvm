@@ -15,7 +15,8 @@ int unextended() {
 // META-LABEL: cir.func{{.*}} @_Z10unextendedv
 // META: %[[TMP:.*]] = cir.alloca "ref.tmp0"
 // META: cir.lifetime.start %[[TMP]]
-// META: cir.call @_Z2idRK1Q(%[[TMP]])
+// META: %[[NAMED:.*]] = cir.cast bitcast %[[TMP]]
+// META: cir.call @_Z2idRK1Q(%[[NAMED]])
 // META: cir.lifetime.end %[[TMP]]
 // META: cir.get_member
 // META: cir.return

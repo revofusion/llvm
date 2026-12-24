@@ -2367,6 +2367,17 @@ LValue CIRGenFunction::emitMaterializeTemporaryExpr(
   }
   pushTemporaryCleanup(*this, m, e, object);
 
+  // The const of the reference applies to the whole temporary, also if it is
+  // bound to a base class of it ([dcl.init.ref]p5.3), but not if it is bound to
+  // a member. Only the initializer and the destructor use the plain address.
+  QualType objectTy = e->getType();
+  if (getContext().getBaseElementType(m->getType()).isConstQualified() &&
+      llvm::all_of(adjustments, [](const SubobjectAdjustment &a) {
+        return a.Kind == SubobjectAdjustment::DerivedToBaseAdjustment;
+      }))
+    objectTy.addConst();
+  object = getNamedObject(object, objectTy, getLoc(m->getSourceRange()));
+
   // Perform derived-to-base casts and/or field accesses, to get from the
   // temporary object we created (and, potentially, for which we extended
   // the lifetime) to the subobject we're binding the reference to.
