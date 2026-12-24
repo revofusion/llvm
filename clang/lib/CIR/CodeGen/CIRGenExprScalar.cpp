@@ -503,6 +503,9 @@ public:
               sanOpts.has(SanitizerKind::ImplicitIntegerSignChange)) {}
   };
 
+  void emitEnumRangeAssumption(mlir::Value value, QualType valueTy,
+                               const CastExpr *ce);
+
   // Conversion from bool, integral, or floating-point to integral or
   // floating-point. Conversions involving other types are handled elsewhere.
   // Conversion to bool is handled elsewhere because that's a comparison against
@@ -2588,7 +2591,9 @@ mlir::Value ScalarExprEmitter::VisitCastExprImpl(CastExpr *ce) {
       if (!ice->isPartOfExplicitCast())
         opts = ScalarConversionOpts(cgf.sanOpts);
     }
-    return emitScalarConversion(Visit(subExpr), subExpr->getType(), destTy,
+    mlir::Value value = Visit(subExpr);
+    emitEnumRangeAssumption(value, subExpr->getType(), ce);
+    return emitScalarConversion(value, subExpr->getType(), destTy,
                                 ce->getExprLoc(), opts);
   }
 
@@ -2631,8 +2636,10 @@ mlir::Value ScalarExprEmitter::VisitCastExprImpl(CastExpr *ce) {
       return {};
     }
     CIRGenFunction::CIRGenFPOptionsRAII FPOptsRAII(cgf, ce);
-    return emitScalarConversion(Visit(subExpr), subExpr->getType(), destTy,
-                                ce->getExprLoc());
+    mlir::Value value = emitScalarConversion(
+        Visit(subExpr), subExpr->getType(), destTy, ce->getExprLoc());
+    emitEnumRangeAssumption(value, destTy, ce);
+    return value;
   }
 
   case CK_IntegralToBoolean: {
@@ -2669,6 +2676,85 @@ mlir::Value ScalarExprEmitter::VisitCastExprImpl(CastExpr *ce) {
                                    "CastExpr: ", ce->getCastKindName());
   }
   return {};
+}
+
+/// Whether `e` combines values of the enumeration `ed`, which are `bits` wide,
+/// so that the result is one of its values as well.
+static bool combinesEnumValues(const ASTContext &astContext, const Expr *e,
+                               const EnumDecl *ed, unsigned bits) {
+  e = e->IgnoreParens();
+  if (e->getType()->getAsEnumDecl() == ed)
+    return true;
+  auto combines = [&](const Expr *sub) {
+    return combinesEnumValues(astContext, sub, ed, bits);
+  };
+  if (const auto *cast = dyn_cast<CastExpr>(e))
+    return (cast->getCastKind() == CK_NoOp ||
+            (cast->getCastKind() == CK_IntegralCast &&
+             astContext.getIntWidth(cast->getType()) > bits)) &&
+           combines(cast->getSubExpr());
+  if (const auto *cond = dyn_cast<ConditionalOperator>(e))
+    return combines(cond->getTrueExpr()) && combines(cond->getFalseExpr());
+  const auto *op = dyn_cast<BinaryOperator>(e);
+  if (!op)
+    return false;
+  if (op->getOpcode() == BO_And && !ed->getNumNegativeBits())
+    return combines(op->getLHS()) || combines(op->getRHS());
+  return (op->getOpcode() == BO_And || op->getOpcode() == BO_Or ||
+          op->getOpcode() == BO_Xor) &&
+         combines(op->getLHS()) && combines(op->getRHS());
+}
+
+/// Converting a value that an enumeration without a fixed underlying type
+/// cannot hold is undefined ([expr.static.cast]p10). `value` is the integer
+/// before the conversion to the enumeration.
+void ScalarExprEmitter::emitEnumRangeAssumption(mlir::Value value,
+                                                QualType valueTy,
+                                                const CastExpr *ce) {
+  const auto *ed = ce->getType()->getAsEnumDecl();
+  if (!cgf.cgm.shouldEmitAeneasMetadata() || !cgf.getLangOpts().CPlusPlus ||
+      !ed || ed->isFixed() || valueTy->isBooleanType())
+    return;
+  // [dcl.enum]p8: the values of the smallest bit-field for all enumerators.
+  const unsigned negativeBits = ed->getNumNegativeBits();
+  const unsigned bits = negativeBits ? std::max(negativeBits,
+                                                ed->getNumPositiveBits() + 1)
+                                     : ed->getNumPositiveBits();
+  if (combinesEnumValues(cgf.getContext(), ce->getSubExpr(), ed, bits))
+    return;
+  const bool isSigned = valueTy->isSignedIntegerOrEnumerationType();
+  const unsigned width = cgf.getContext().getIntWidth(valueTy);
+  auto assume = [&](cir::CmpOpKind kind, llvm::APInt bound) {
+    mlir::Location loc = cgf.getLoc(ce->getExprLoc());
+    mlir::Value limit =
+        builder.getConstAPInt(loc, value.getType(), bound.trunc(width));
+    cir::AssumeOp::create(builder, loc,
+                          builder.createCompare(loc, kind, value, limit),
+                          cir::AssumeBundleKind::None, mlir::ValueRange{});
+  };
+  // Compare wide enough for every value of both types.
+  const unsigned wide = std::max(width, bits) + 1;
+  const llvm::APInt lowest =
+      negativeBits ? llvm::APInt::getSignedMinValue(bits).sext(wide)
+                   : llvm::APInt::getZero(wide);
+  const llvm::APInt highest =
+      (negativeBits ? llvm::APInt::getSignedMaxValue(bits)
+                    : llvm::APInt::getMaxValue(bits))
+          .zext(wide);
+  Expr::EvalResult constant;
+  if (ce->getSubExpr()->EvaluateAsInt(constant, cgf.getContext())) {
+    const llvm::APInt known = constant.Val.getInt().extend(wide);
+    if (known.sge(lowest) && known.sle(highest))
+      return;
+  }
+  if (isSigned &&
+      llvm::APInt::getSignedMinValue(width).sext(wide).slt(lowest))
+    assume(cir::CmpOpKind::ge, lowest);
+  if ((isSigned ? llvm::APInt::getSignedMaxValue(width)
+                : llvm::APInt::getMaxValue(width))
+          .zext(wide)
+          .sgt(highest))
+    assume(cir::CmpOpKind::le, highest);
 }
 
 mlir::Value ScalarExprEmitter::VisitCastExpr(CastExpr *ce) {
