@@ -34,7 +34,7 @@ FallsThrough::FallsThrough() try : i(fail()) {
 // LLVM-LABEL: define {{.*}}@_ZN12FallsThroughC2Ev(
 // LLVM-COUNT-2: invoke void @__cxa_rethrow()
 
-// The handler already ends in a throw.
+// The handler already ends in a throw. The rethrow after it is dead.
 struct Throws {
   int i;
   Throws();
@@ -46,10 +46,35 @@ Throws::Throws() try : i(fail()) {
 }
 // CIR-LABEL: @_ZN6ThrowsC2Ev(
 // CIR:         cir.throw
-// CIR-NOT:     cir.throw
+// CIR-NEXT:    cir.unreachable
+// CIR-NEXT:  ^bb{{[0-9]+}}:  // no predecessors
+// CIR-NEXT:    cir.throw
 // LLVM-LABEL: define {{.*}}@_ZN6ThrowsC2Ev(
 // LLVM:         invoke void @__cxa_rethrow()
-// LLVM-NOT:     __cxa_rethrow
+
+// The end of the handler can be reached through a label after a throw.
+struct Jumps {
+  int i;
+  Jumps(int k);
+};
+
+Jumps::Jumps(int k) try : i(fail()) {
+} catch (int) {
+  if (k)
+    goto end;
+  throw 5;
+end:;
+}
+// CIR-LABEL: @_ZN5JumpsC2Ei(
+// CIR:         cir.goto "end"
+// CIR:         cir.throw %{{.*}} :
+// CIR-NEXT:    cir.unreachable
+// CIR:         cir.label "end"
+// CIR:         cir.throw
+// CIR-NEXT:    cir.unreachable
+// LLVM-LABEL: define {{.*}}@_ZN5JumpsC2Ei(
+// LLVM-DAG:     invoke void @__cxa_throw(
+// LLVM-DAG:     invoke void @__cxa_rethrow()
 
 // Only the function-try-block of a constructor rethrows.
 struct Nested {
