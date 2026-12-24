@@ -2130,6 +2130,10 @@ public:
                                      bool isFnTryBlock = false);
   mlir::LogicalResult emitCXXTryStmt(const clang::CXXTryStmt &s);
 
+  /// Call std::terminate if an exception would leave the body of `fn`, the
+  /// function of the non-throwing declaration `fd`. The body must be complete.
+  void emitNoexceptTerminate(cir::FuncOp fn, const clang::FunctionDecl *fd);
+
   void emitCtorPrologue(const clang::CXXConstructorDecl *ctor,
                         clang::CXXCtorType ctorType, FunctionArgList &args);
 
