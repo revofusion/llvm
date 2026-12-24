@@ -19,9 +19,10 @@ void test_vla_ptr_add(int n, int i) {
 // CIR:         %[[VLA_SIZE:.*]] = cir.cast integral %[[N2]] : !s32i -> !u64i
 // CIR:         %[[P:.*]] = cir.load{{.*}} !cir.ptr<!cir.ptr<!s32i>>, !cir.ptr<!s32i>
 // CIR:         %[[I:.*]] = cir.load{{.*}} !cir.ptr<!s32i>, !s32i
-// CIR:         %[[I_EXT:.*]] = cir.cast integral %[[I]] : !s32i -> !u64i
-// CIR:         %[[SCALED:.*]] = cir.mul nsw %[[I_EXT]], %[[VLA_SIZE]] : !u64i
-// CIR:         cir.ptr_stride %[[P]], %[[SCALED]] : (!cir.ptr<!s32i>, !u64i) -> !cir.ptr<!s32i>
+// CIR:         %[[LEN:.*]] = cir.cast integral %[[VLA_SIZE]] : !u64i -> !s64i
+// CIR:         %[[I_EXT:.*]] = cir.cast integral %[[I]] : !s32i -> !s64i
+// CIR:         %[[SCALED:.*]] = cir.mul nsw %[[I_EXT]], %[[LEN]] : !s64i
+// CIR:         cir.ptr_stride %[[P]], %[[SCALED]] : (!cir.ptr<!s32i>, !s64i) -> !cir.ptr<!s32i>
 
 // LLVM-LABEL: @test_vla_ptr_add
 // LLVM:         %[[SCALED:.*]] = mul nsw i64 %{{.*}}, %{{.*}}
