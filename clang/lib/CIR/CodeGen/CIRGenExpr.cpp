@@ -33,6 +33,7 @@
 #include "clang/CIR/MissingFeatures.h"
 #include "clang/UnifiedSymbolResolution/USRGeneration.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <optional>
 
 using namespace clang;
@@ -2430,8 +2431,17 @@ LValue CIRGenFunction::emitCompoundLiteralLValue(const CompoundLiteralExpr *e) {
   if (e->getType()->isVariablyModifiedType())
     emitVariablyModifiedType(e->getType());
 
-  Address declPtr = createMemTemp(e->getType(), getLoc(e->getSourceRange()),
-                                  ".compoundliteral");
+  // In C the object lives until the enclosing block ends (C17 6.5.2.5p5), so the
+  // region of an operand of ?:, && or || does not own it.
+  LexicalScope *blockScope = curLexScope;
+  while (!getLangOpts().CPlusPlus && blockScope->isTernary())
+    blockScope = blockScope->getParent();
+  Address declPtr = Address::invalid();
+  {
+    llvm::SaveAndRestore<LexicalScope *> inBlock(curLexScope, blockScope);
+    declPtr = createMemTemp(e->getType(), getLoc(e->getSourceRange()),
+                            ".compoundliteral");
+  }
   const Expr *initExpr = e->getInitializer();
   LValue result = makeAddrLValue(declPtr, e->getType(), AlignmentSource::Decl);
 

@@ -1558,6 +1558,7 @@ public:
 
     void cleanup();
     void restore() { cgf.curLexScope = parentScope; }
+    LexicalScope *getParent() const { return parentScope; }
 
     ~LexicalScope() {
       assert(!cir::MissingFeatures::generateDebugInfo());
