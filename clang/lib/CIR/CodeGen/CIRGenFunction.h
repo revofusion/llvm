@@ -646,6 +646,11 @@ public:
   RValue emitAtomicLoad(LValue lvalue, SourceLocation loc, cir::MemOrder order,
                         bool isVolatile = false,
                         AggValueSlot slot = AggValueSlot::ignored());
+  std::pair<RValue, mlir::Value> emitAtomicCompareExchange(
+      LValue obj, RValue expected, RValue desired, SourceLocation loc,
+      cir::MemOrder successOrder = cir::MemOrder::SequentiallyConsistent,
+      cir::MemOrder failureOrder = cir::MemOrder::SequentiallyConsistent,
+      bool isWeak = false);
 
   /// An abstract representation of regular/ObjC call/message targets.
   class AbstractCallee {

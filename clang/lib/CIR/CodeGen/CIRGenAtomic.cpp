@@ -342,8 +342,16 @@ mlir::Value AtomicInfo::convertRValueToInt(RValue rvalue, mlir::Location loc,
   // If we've got a scalar value of the right size, try to avoid going
   // through memory. Floats get casted if needed by AtomicExpandPass.
   if (mlir::Value value = getScalarRValValueOrNull(rvalue)) {
-    if (!shouldCastToInt(value.getType(), cmpxchg))
-      return cgf.emitToMemory(value, valueTy);
+    mlir::Value memVal = cgf.emitToMemory(value, valueTy);
+    if (!shouldCastToInt(memVal.getType(), cmpxchg))
+      return memVal;
+    mlir::Type intTy = cgf.getBuilder().getUIntNTy(atomicSizeInBits);
+    if (mlir::isa<cir::BoolType>(memVal.getType()))
+      return cgf.getBuilder().createCast(loc, cir::CastKind::bool_to_int,
+                                         memVal, intTy);
+    if (mlir::isa<cir::FPTypeInterface>(memVal.getType()) &&
+        !mlir::isa<cir::FP80Type>(memVal.getType()))
+      return cgf.getBuilder().createBitcast(memVal, intTy);
 
     cgf.cgm.errorNYI(
         loc, "AtomicInfo::convertRValueToInt: cast scalar rvalue to int");
@@ -379,6 +387,16 @@ RValue AtomicInfo::convertToValueOrAtomic(mlir::Value intVal,
       assert((!mlir::isa<cir::IntType>(valTy) || intVal.getType() == valTy) &&
              "Different integer types.");
       return RValue::get(cgf.emitFromMemory(intVal, valueTy));
+    }
+    if (mlir::isa<cir::BoolType>(valTy)) {
+      mlir::Value boolVal = cgf.getBuilder().createCast(
+          cgf.getLoc(loc), cir::CastKind::int_to_bool, intVal, valTy);
+      return RValue::get(cgf.emitFromMemory(boolVal, valueTy));
+    }
+    if (mlir::isa<cir::FPTypeInterface>(valTy) &&
+        !mlir::isa<cir::FP80Type>(valTy)) {
+      mlir::Value fpVal = cgf.getBuilder().createBitcast(intVal, valTy);
+      return RValue::get(cgf.emitFromMemory(fpVal, valueTy));
     }
 
     cgf.cgm.errorNYI("convertToValueOrAtomic: convert through bitcast");
@@ -1380,6 +1398,40 @@ RValue CIRGenFunction::emitAtomicLoad(LValue lvalue, SourceLocation loc,
                                       AggValueSlot slot) {
   AtomicInfo info(*this, lvalue, getLoc(loc));
   return info.emitAtomicLoad(slot, loc, /*asValue=*/true, order, isVolatile);
+}
+
+std::pair<RValue, mlir::Value> CIRGenFunction::emitAtomicCompareExchange(
+    LValue obj, RValue expected, RValue desired, SourceLocation loc,
+    cir::MemOrder successOrder, cir::MemOrder failureOrder, bool isWeak) {
+  mlir::Location mlirLoc = getLoc(loc);
+  AtomicInfo atomics(*this, obj, mlirLoc);
+  if (atomics.shouldUseLibCall()) {
+    cgm.errorNYI(loc, "emitAtomicCompareExchange: atomic lib call");
+    return {RValue::get(nullptr), mlir::Value()};
+  }
+  mlir::Value expectedInt =
+      atomics.convertRValueToInt(expected, mlirLoc, /*cmpxchg=*/true);
+  mlir::Value desiredInt =
+      atomics.convertRValueToInt(desired, mlirLoc, /*cmpxchg=*/true);
+  if (!expectedInt || !desiredInt)
+    return {RValue::get(nullptr), mlir::Value()};
+  Address ptr = atomics.getAtomicAddress();
+  if (shouldCastToInt(ptr.getElementType(), /*cmpxchg=*/true))
+    ptr = atomics.castToAtomicIntPointer(ptr);
+  auto cmpxchg = cir::AtomicCmpXchgOp::create(
+      builder, mlirLoc, expectedInt.getType(), builder.getBoolTy(),
+      ptr.getPointer(), expectedInt, desiredInt,
+      cir::MemOrderAttr::get(&getMLIRContext(), successOrder),
+      cir::MemOrderAttr::get(&getMLIRContext(), failureOrder),
+      cir::SyncScopeKindAttr::get(&getMLIRContext(),
+                                  cir::SyncScopeKind::System),
+      builder.getI64IntegerAttr(ptr.getAlignment().getAsAlign().value()));
+  cmpxchg.setIsVolatile(obj.isVolatileQualified());
+  cmpxchg.setWeak(isWeak);
+  RValue oldVal = atomics.convertToValueOrAtomic(
+      cmpxchg.getOld(), AggValueSlot::ignored(), loc, /*asValue=*/true,
+      /*cmpxchg=*/true);
+  return {oldVal, cmpxchg.getSuccess()};
 }
 
 void CIRGenFunction::emitAtomicStore(RValue rvalue, LValue dest, bool isInit) {

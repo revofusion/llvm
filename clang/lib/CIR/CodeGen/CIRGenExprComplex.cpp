@@ -847,6 +847,11 @@ ComplexExprEmitter::emitBinOps(const BinaryOperator *e, QualType promotionTy) {
 LValue ComplexExprEmitter::emitCompoundAssignLValue(
     const CompoundAssignOperator *e,
     mlir::Value (ComplexExprEmitter::*func)(const BinOpInfo &), RValue &value) {
+  if (e->getLHS()->getType()->isAtomicType()) {
+    cgf.cgm.errorNYI(e->getSourceRange(), "atomic complex compound assignment");
+    value = RValue::get(nullptr);
+    return LValue();
+  }
   QualType lhsTy = e->getLHS()->getType().getAtomicUnqualifiedType();
   QualType rhsTy = e->getRHS()->getType();
   SourceLocation exprLoc = e->getExprLoc();
@@ -941,6 +946,8 @@ mlir::Value ComplexExprEmitter::emitCompoundAssign(
     mlir::Value (ComplexExprEmitter::*func)(const BinOpInfo &)) {
   RValue val;
   LValue lv = emitCompoundAssignLValue(e, func, val);
+  if (!val.isComplex())
+    return {};
 
   // The result of an assignment in C is the assigned r-value.
   if (!cgf.getLangOpts().CPlusPlus)

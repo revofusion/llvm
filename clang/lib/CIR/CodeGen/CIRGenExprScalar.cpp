@@ -620,116 +620,178 @@ public:
     mlir::Value value;
     mlir::Value input;
 
-    if (type->getAs<AtomicType>()) {
-      cgf.cgm.errorNYI(e->getSourceRange(), "Atomic inc/dec");
-      // TODO(cir): This is not correct, but it will produce reasonable code
-      // until atomic operations are implemented.
-      value = cgf.emitLoadOfLValue(lv, e->getExprLoc()).getValue();
-      input = value;
-    } else {
-      value = cgf.emitLoadOfLValue(lv, e->getExprLoc()).getValue();
-      input = value;
+    auto computeIncDecValue = [&](mlir::Value curVal,
+                                  QualType valTy) -> mlir::Value {
+      mlir::Value res = curVal;
+      // Special case of integer inc/dec that we have to check first: bool++/--.
+      // Due to promotion rules, we get:
+      //   bool++ -> bool = ((int)bool + 1 != 0) -> always true
+      //   bool-- -> bool = ((int)bool - 1 != 0) -> !bool
+      if (valTy->isBooleanType()) {
+        res = e->isIncrementOp() ? builder.getTrue(cgf.getLoc(e->getExprLoc()))
+                                 : builder.createNot(curVal);
+      } else if (valTy->isIntegerType()) {
+        QualType promotedType;
+        [[maybe_unused]] bool canPerformLossyDemotionCheck = false;
+        if (cgf.getContext().isPromotableIntegerType(valTy)) {
+          promotedType = cgf.getContext().getPromotedIntegerType(valTy);
+          assert(promotedType != valTy &&
+                 "Shouldn't promote to the same type.");
+          canPerformLossyDemotionCheck = true;
+          canPerformLossyDemotionCheck &=
+              cgf.getContext().getCanonicalType(valTy) !=
+              cgf.getContext().getCanonicalType(promotedType);
+          canPerformLossyDemotionCheck &=
+              valTy->isIntegerType() && promotedType->isIntegerType();
+
+          // TODO(cir): Currently, we store bitwidths in CIR types only for
+          // integers. This might also be required for other types.
+
+          assert(
+              (!canPerformLossyDemotionCheck ||
+               valTy->isSignedIntegerOrEnumerationType() ||
+               promotedType->isSignedIntegerOrEnumerationType() ||
+               mlir::cast<cir::IntType>(cgf.convertType(valTy)).getWidth() ==
+                   mlir::cast<cir::IntType>(cgf.convertType(valTy))
+                       .getWidth()) &&
+              "The following check expects that if we do promotion to "
+              "different "
+              "underlying canonical type, at least one of the types (either "
+              "base or promoted) will be signed, or the bitwidths will match.");
+        }
+
+        assert(!cir::MissingFeatures::sanitizers());
+        if (e->canOverflow() && valTy->isSignedIntegerOrEnumerationType()) {
+          res = emitIncDecConsiderOverflowBehavior(e, res);
+        } else {
+          // NOTE(CIR): clang calls CreateAdd but folds this to a unary op
+          res = emitIncOrDec(e, curVal, /*nsw=*/false);
+        }
+      } else if (const PointerType *ptr = valTy->getAs<PointerType>()) {
+        QualType pointeeTy = ptr->getPointeeType();
+        if (const VariableArrayType *vla =
+                cgf.getContext().getAsVariableArrayType(pointeeTy)) {
+          mlir::Location loc = cgf.getLoc(e->getSourceRange());
+          mlir::Value numElts = cgf.getVLASize(vla).numElts;
+          if (!e->isIncrementOp())
+            numElts = cgf.getBuilder().createNeg(loc, numElts, /*nsw=*/true);
+          assert(!cir::MissingFeatures::sanitizers());
+          res = cgf.getBuilder().createPtrStride(loc, res, numElts);
+        } else {
+          // For everything else, we can just do a simple increment.
+          mlir::Location loc = cgf.getLoc(e->getSourceRange());
+          int amount = e->isIncrementOp() ? 1 : -1;
+          mlir::Value amt = builder.getSInt32(amount, loc);
+          assert(!cir::MissingFeatures::sanitizers());
+          res = builder.createPtrStride(loc, res, amt);
+        }
+      } else if (valTy->isVectorType()) {
+        if (valTy->hasIntegerRepresentation()) {
+          res = emitIncOrDec(e, curVal, /*nsw=*/false);
+        } else {
+          cgf.cgm.errorNYI(e->getSourceRange(),
+                           "Unary inc/dec vector of float");
+          return {};
+        }
+      } else if (valTy->isRealFloatingType()) {
+        CIRGenFunction::CIRGenFPOptionsRAII FPOptsRAII(cgf, e);
+
+        if (valTy->isHalfType() &&
+            !cgf.getContext().getLangOpts().NativeHalfType) {
+          cgf.cgm.errorNYI(e->getSourceRange(), "Unary inc/dec half");
+          return {};
+        }
+
+        if (mlir::isa<cir::SingleType, cir::DoubleType, cir::LongDoubleType>(
+                res.getType())) {
+          mlir::Location loc = cgf.getLoc(e->getExprLoc());
+          auto fpType = mlir::cast<cir::FPTypeInterface>(res.getType());
+          mlir::Value amount = builder.getConstFP(
+              loc, res.getType(), llvm::APFloat(fpType.getFloatSemantics(), 1));
+          res = e->isIncrementOp() ? builder.createFAdd(loc, res, amount)
+                                   : builder.createFSub(loc, res, amount);
+        } else {
+          cgf.cgm.errorNYI(e->getSourceRange(), "Unary inc/dec other fp type");
+          return {};
+        }
+      } else if (valTy->isFixedPointType()) {
+        cgf.cgm.errorNYI(e->getSourceRange(), "Unary inc/dec other fixed point");
+        return {};
+      } else {
+        assert(valTy->castAs<ObjCObjectPointerType>());
+        cgf.cgm.errorNYI(e->getSourceRange(),
+                         "Unary inc/dec ObjectiveC pointer");
+        return {};
+      }
+      return res;
+    };
+
+    if (const auto *atomicTy = type->getAs<AtomicType>()) {
+      QualType valTy = atomicTy->getValueType();
+      mlir::Location mlirLoc = cgf.getLoc(e->getSourceRange());
+      mlir::Value initVal =
+          cgf.emitAtomicLoad(lv, e->getExprLoc(), cir::MemOrder::Relaxed,
+                             lv.isVolatileQualified())
+              .getValue();
+      if (!initVal)
+        return {};
+      Address expectedAddr = cgf.createMemTemp(valTy, mlirLoc, ".atomic.exp");
+      Address resultAddr = cgf.createMemTemp(valTy, mlirLoc, ".atomic.res");
+      Address okAddr = cgf.createTempAlloca(builder.getBoolTy(),
+                                            CharUnits::One(), mlirLoc,
+                                            ".atomic.ok");
+      cgf.emitStoreOfScalar(initVal, cgf.makeAddrLValue(expectedAddr, valTy),
+                            /*isInit=*/true);
+      bool casFailed = false;
+      builder.createDoWhile(
+          mlirLoc,
+          /*condBuilder=*/
+          [&](mlir::OpBuilder &, mlir::Location loc) {
+            mlir::Value ok = builder.createLoad(loc, okAddr);
+            builder.createCondition(builder.createNot(ok));
+          },
+          /*bodyBuilder=*/
+          [&](mlir::OpBuilder &, mlir::Location loc) {
+            CIRGenFunction::SourceLocRAIIObject sourceloc{cgf, mlirLoc};
+            mlir::Value curVal = cgf.emitLoadOfScalar(
+                cgf.makeAddrLValue(expectedAddr, valTy), e->getExprLoc());
+            mlir::Value nextVal = computeIncDecValue(curVal, valTy);
+            if (!nextVal) {
+              casFailed = true;
+              builder.createStore(loc, builder.getTrue(loc), okAddr);
+              builder.createYield(loc);
+              return;
+            }
+            cgf.emitStoreOfScalar(nextVal,
+                                  cgf.makeAddrLValue(resultAddr, valTy),
+                                  /*isInit=*/true);
+            auto [prevRV, ok] = cgf.emitAtomicCompareExchange(
+                lv, RValue::get(curVal), RValue::get(nextVal), e->getExprLoc(),
+                cir::MemOrder::SequentiallyConsistent,
+                cir::MemOrder::SequentiallyConsistent, /*isWeak=*/true);
+            if (!ok || !prevRV.isScalar() || !prevRV.getValue()) {
+              casFailed = true;
+              builder.createStore(loc, builder.getTrue(loc), okAddr);
+              builder.createYield(loc);
+              return;
+            }
+            cgf.emitStoreOfScalar(prevRV.getValue(),
+                                  cgf.makeAddrLValue(expectedAddr, valTy),
+                                  /*isInit=*/false);
+            builder.createStore(loc, ok, okAddr);
+            builder.createYield(loc);
+          });
+      if (casFailed)
+        return {};
+      return cgf.emitLoadOfScalar(
+          cgf.makeAddrLValue(e->isPrefix() ? resultAddr : expectedAddr, valTy),
+          e->getExprLoc());
     }
 
-    // NOTE: When possible, more frequent cases are handled first.
-
-    // Special case of integer increment that we have to check first: bool++.
-    // Due to promotion rules, we get:
-    //   bool++ -> bool = bool + 1
-    //          -> bool = (int)bool + 1
-    //          -> bool = ((int)bool + 1 != 0)
-    // An interesting aspect of this is that increment is always true.
-    // Decrement does not have this property.
-    if (e->isIncrementOp() && type->isBooleanType()) {
-      value = builder.getTrue(cgf.getLoc(e->getExprLoc()));
-    } else if (type->isIntegerType()) {
-      QualType promotedType;
-      [[maybe_unused]] bool canPerformLossyDemotionCheck = false;
-      if (cgf.getContext().isPromotableIntegerType(type)) {
-        promotedType = cgf.getContext().getPromotedIntegerType(type);
-        assert(promotedType != type && "Shouldn't promote to the same type.");
-        canPerformLossyDemotionCheck = true;
-        canPerformLossyDemotionCheck &=
-            cgf.getContext().getCanonicalType(type) !=
-            cgf.getContext().getCanonicalType(promotedType);
-        canPerformLossyDemotionCheck &=
-            type->isIntegerType() && promotedType->isIntegerType();
-
-        // TODO(cir): Currently, we store bitwidths in CIR types only for
-        // integers. This might also be required for other types.
-
-        assert(
-            (!canPerformLossyDemotionCheck ||
-             type->isSignedIntegerOrEnumerationType() ||
-             promotedType->isSignedIntegerOrEnumerationType() ||
-             mlir::cast<cir::IntType>(cgf.convertType(type)).getWidth() ==
-                 mlir::cast<cir::IntType>(cgf.convertType(type)).getWidth()) &&
-            "The following check expects that if we do promotion to different "
-            "underlying canonical type, at least one of the types (either "
-            "base or promoted) will be signed, or the bitwidths will match.");
-      }
-
-      assert(!cir::MissingFeatures::sanitizers());
-      if (e->canOverflow() && type->isSignedIntegerOrEnumerationType()) {
-        value = emitIncDecConsiderOverflowBehavior(e, value);
-      } else {
-        // NOTE(CIR): clang calls CreateAdd but folds this to a unary op
-        value = emitIncOrDec(e, input, /*nsw=*/false);
-      }
-    } else if (const PointerType *ptr = type->getAs<PointerType>()) {
-      QualType type = ptr->getPointeeType();
-      if (const VariableArrayType *vla =
-              cgf.getContext().getAsVariableArrayType(type)) {
-        mlir::Location loc = cgf.getLoc(e->getSourceRange());
-        mlir::Value numElts = cgf.getVLASize(vla).numElts;
-        if (!e->isIncrementOp())
-          numElts = cgf.getBuilder().createNeg(loc, numElts, /*nsw=*/true);
-        assert(!cir::MissingFeatures::sanitizers());
-        value = cgf.getBuilder().createPtrStride(loc, value, numElts);
-      } else {
-        // For everything else, we can just do a simple increment.
-        mlir::Location loc = cgf.getLoc(e->getSourceRange());
-        int amount = e->isIncrementOp() ? 1 : -1;
-        mlir::Value amt = builder.getSInt32(amount, loc);
-        assert(!cir::MissingFeatures::sanitizers());
-        value = builder.createPtrStride(loc, value, amt);
-      }
-    } else if (type->isVectorType()) {
-      if (type->hasIntegerRepresentation()) {
-        value = emitIncOrDec(e, input, /*nsw=*/false);
-      } else {
-        cgf.cgm.errorNYI(e->getSourceRange(), "Unary inc/dec vector of float");
-        return {};
-      }
-    } else if (type->isRealFloatingType()) {
-      CIRGenFunction::CIRGenFPOptionsRAII FPOptsRAII(cgf, e);
-
-      if (type->isHalfType() &&
-          !cgf.getContext().getLangOpts().NativeHalfType) {
-        cgf.cgm.errorNYI(e->getSourceRange(), "Unary inc/dec half");
-        return {};
-      }
-
-      if (mlir::isa<cir::SingleType, cir::DoubleType, cir::LongDoubleType>(
-              value.getType())) {
-        mlir::Location loc = cgf.getLoc(e->getExprLoc());
-        auto fpType = mlir::cast<cir::FPTypeInterface>(value.getType());
-        mlir::Value amount = builder.getConstFP(
-            loc, value.getType(), llvm::APFloat(fpType.getFloatSemantics(), 1));
-        value = e->isIncrementOp() ? builder.createFAdd(loc, value, amount)
-                                   : builder.createFSub(loc, value, amount);
-      } else {
-        cgf.cgm.errorNYI(e->getSourceRange(), "Unary inc/dec other fp type");
-        return {};
-      }
-    } else if (type->isFixedPointType()) {
-      cgf.cgm.errorNYI(e->getSourceRange(), "Unary inc/dec other fixed point");
+    input = cgf.emitLoadOfLValue(lv, e->getExprLoc()).getValue();
+    value = computeIncDecValue(input, type);
+    if (!value)
       return {};
-    } else {
-      assert(type->castAs<ObjCObjectPointerType>());
-      cgf.cgm.errorNYI(e->getSourceRange(), "Unary inc/dec ObjectiveC pointer");
-      return {};
-    }
 
     CIRGenFunction::SourceLocRAIIObject sourceloc{
         cgf, cgf.getLoc(e->getSourceRange())};
@@ -1617,9 +1679,79 @@ LValue ScalarExprEmitter::emitCompoundAssignLValue(
   // Load/convert the LHS
   LValue lhsLV = cgf.emitLValue(e->getLHS());
 
-  if (lhsTy->getAs<AtomicType>()) {
-    cgf.cgm.errorNYI(result.getLoc(), "atomic lvalue assign");
-    return LValue();
+  if (const auto *atomicTy = lhsTy->getAs<AtomicType>()) {
+    QualType valTy = atomicTy->getValueType();
+    mlir::Location mlirLoc = cgf.getLoc(e->getSourceRange());
+    SourceLocation loc = e->getExprLoc();
+    mlir::Value initVal =
+        cgf.emitAtomicLoad(lhsLV, loc, cir::MemOrder::Relaxed,
+                           lhsLV.isVolatileQualified())
+            .getValue();
+    if (!initVal)
+      return LValue();
+
+    Address expectedAddr = cgf.createMemTemp(valTy, mlirLoc, ".atomic.exp");
+    Address resultAddr = cgf.createMemTemp(valTy, mlirLoc, ".atomic.res");
+    Address okAddr = cgf.createTempAlloca(builder.getBoolTy(), CharUnits::One(),
+                                          mlirLoc, ".atomic.ok");
+    cgf.emitStoreOfScalar(initVal, cgf.makeAddrLValue(expectedAddr, valTy),
+                          /*isInit=*/true);
+
+    bool casFailed = false;
+    builder.createDoWhile(
+        mlirLoc,
+        /*condBuilder=*/
+        [&](mlir::OpBuilder &, mlir::Location loopLoc) {
+          mlir::Value ok = builder.createLoad(loopLoc, okAddr);
+          builder.createCondition(builder.createNot(ok));
+        },
+        /*bodyBuilder=*/
+        [&](mlir::OpBuilder &, mlir::Location loopLoc) {
+          CIRGenFunction::SourceLocRAIIObject sourceloc{cgf, mlirLoc};
+          mlir::Value oldVal = cgf.emitLoadOfScalar(
+              cgf.makeAddrLValue(expectedAddr, valTy), loc);
+          BinOpInfo iterInfo = opInfo;
+          if (!promotionTypeLHS.isNull())
+            iterInfo.lhs =
+                emitScalarConversion(oldVal, valTy, promotionTypeLHS, loc);
+          else
+            iterInfo.lhs = emitScalarConversion(
+                oldVal, valTy, e->getComputationLHSType(), loc);
+          mlir::Value computed = (this->*func)(iterInfo);
+          if (!computed) {
+            casFailed = true;
+            builder.createStore(loopLoc, builder.getTrue(loopLoc), okAddr);
+            builder.createYield(loopLoc);
+            return;
+          }
+          computed = emitScalarConversion(computed, promotionTypeCR, valTy, loc,
+                                          ScalarConversionOpts(cgf.sanOpts));
+          cgf.emitStoreOfScalar(computed,
+                                cgf.makeAddrLValue(resultAddr, valTy),
+                                /*isInit=*/true);
+          auto [prevRV, ok] = cgf.emitAtomicCompareExchange(
+              lhsLV, RValue::get(oldVal), RValue::get(computed), loc,
+              cir::MemOrder::SequentiallyConsistent,
+              cir::MemOrder::SequentiallyConsistent, /*isWeak=*/true);
+          if (!ok || !prevRV.isScalar() || !prevRV.getValue()) {
+            casFailed = true;
+            builder.createStore(loopLoc, builder.getTrue(loopLoc), okAddr);
+            builder.createYield(loopLoc);
+            return;
+          }
+          cgf.emitStoreOfScalar(prevRV.getValue(),
+                                cgf.makeAddrLValue(expectedAddr, valTy),
+                                /*isInit=*/false);
+          builder.createStore(loopLoc, ok, okAddr);
+          builder.createYield(loopLoc);
+        });
+    if (casFailed)
+      return LValue();
+    result =
+        cgf.emitLoadOfScalar(cgf.makeAddrLValue(resultAddr, valTy), loc);
+    if (cgf.getLangOpts().OpenMP)
+      cgf.cgm.errorNYI(e->getSourceRange(), "openmp");
+    return lhsLV;
   }
 
   opInfo.lhs = emitLoadOfLValue(lhsLV, e->getExprLoc());
@@ -1727,8 +1859,8 @@ mlir::Value ScalarExprEmitter::emitCompoundAssign(
   mlir::Value rhs;
   LValue lhs = emitCompoundAssignLValue(e, func, rhs);
 
-  // If the result is clearly ignored, return now.
-  if (ignore)
+  // If the result is clearly ignored or emission failed, return now.
+  if (ignore || !rhs)
     return {};
 
   // The result of an assignment in C is the assigned r-value.
