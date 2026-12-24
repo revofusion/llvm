@@ -673,7 +673,10 @@ mlir::Value ComplexExprEmitter::emitBinSub(const BinOpInfo &op) {
   mlir::Value real = builder.createComplexReal(op.loc, op.rhs);
   mlir::Value imag = builder.createComplexImag(op.loc, op.rhs);
   mlir::Value newReal = createSub(op.loc, op.lhs, real);
-  return builder.createComplexCreate(op.loc, newReal, imag);
+  // Only floating-point operands can stay real. Negate rather than subtract
+  // from zero so that x - (u + 0i) has imaginary part -0.
+  mlir::Value newImag = builder.createFNeg(op.loc, imag);
+  return builder.createComplexCreate(op.loc, newReal, newImag);
 }
 
 static cir::ComplexRangeKind
