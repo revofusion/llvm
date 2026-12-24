@@ -970,8 +970,9 @@ OpFoldResult cir::CastOp::fold(FoldAdaptor adaptor) {
   if (result)
     return result;
 
-  // Handle simple constant casts.
-  if (auto srcConst = getSrc().getDefiningOp<cir::ConstantOp>()) {
+  // Handle simple constant casts. An undef operand has no value to convert.
+  if (auto srcConst = getSrc().getDefiningOp<cir::ConstantOp>();
+      srcConst && !mlir::isa<cir::UndefAttr>(srcConst.getValue())) {
     switch (getKind()) {
     case cir::CastKind::integral: {
       mlir::Type srcTy = getSrc().getType();
