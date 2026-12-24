@@ -712,6 +712,14 @@ void CIRGenFunction::startFunction(GlobalDecl gd, QualType returnType,
         ty = pvd->getOriginalType();
       else
         ty = vd->getType();
+      // The outermost array is adjusted to a pointer (C11 6.7.6.3p7), so its
+      // size may be zero. Record it before the types that are checked, unless
+      // an earlier parameter has done so (typeof).
+      if (const auto *vat = getContext().getAsVariableArrayType(ty))
+        if (const Expr *size = vat->getSizeExpr();
+            size && !vlaSizeMap.count(size))
+          vlaSizeMap[size] =
+              builder.createBoolIntToIntCast(emitScalarExpr(size), sizeTy);
       if (ty->isVariablyModifiedType())
         emitVariablyModifiedType(ty);
     }
@@ -1902,6 +1910,18 @@ void CIRGenFunction::emitVariablyModifiedType(QualType type) {
         if (!entry) {
           mlir::Value size = emitScalarExpr(sizeExpr);
           assert(!cir::MissingFeatures::sanitizers());
+
+          // C11 6.7.6.2p5: each time it is evaluated, the size is greater than
+          // zero, also if no object has the type.
+          mlir::Location loc = getLoc(sizeExpr->getExprLoc());
+          mlir::Value positive = size;
+          if (!mlir::isa<cir::BoolType>(size.getType()))
+            positive = builder.createCompare(
+                loc, cir::CmpOpKind::gt, size,
+                builder.getNullValue(size.getType(), loc));
+          cir::AssumeOp::create(builder, loc, positive,
+                                cir::AssumeBundleKind::None, mlir::ValueRange{})
+              ->setAttr("cir.vla_bound", builder.getUnitAttr());
 
           // Always zexting here would be wrong if it weren't
           // undefined behavior to have a negative bound.
