@@ -1,6 +1,6 @@
 // RUN: %clang_cc1 -triple x86_64-linux-gnu -std=c11 -w -fclangir -emit-cir -o - %s | FileCheck %s --check-prefixes=CHECK,C
 // RUN: %clang_cc1 -triple x86_64-linux-gnu -std=c11 -Wno-unsequenced -fclangir -emit-cir -o - %s | FileCheck %s --check-prefixes=CHECK,C
-// RUN: %clang_cc1 -triple x86_64-linux-gnu -x c++ -std=c++17 -w -fclangir -emit-cir -o - %s | FileCheck %s --check-prefixes=CHECK,CXX
+// RUN: %clang_cc1 -triple x86_64-linux-gnu -x c++ -std=c++17 -fexceptions -fcxx-exceptions -w -fclangir -emit-cir -o - %s | FileCheck %s --check-prefixes=CHECK,CXX
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,6 +55,46 @@ int dead(int i) {
   if (0) return i++ + i++;
   return 3;
 }
+
+void exit(int) __attribute__((noreturn));
+int f(void);
+// CHECK-LABEL: @quit(
+// CHECK-NOT: cir.unsequenced
+// CHECK: cir.call {{.*}}@exit
+int quit(int i) { return (exit(0), i = i++); }
+
+// CHECK-LABEL: @maybe_quit(
+// CHECK-NOT: cir.unsequenced
+// CHECK: cir.call {{.*}}@f
+// CHECK: cir.unsequenced
+// CHECK-NOT: cir.unsequenced
+int maybe_quit(int i) { return (f(), i++ + i++); }
+
+// CHECK-LABEL: @subscripts(
+// C: cir.unsequenced
+// CHECK-NOT: cir.unsequenced
+void subscripts(int x[][5], int i) { x[i++][i++] = 0; }
+
+// CHECK-LABEL: @sequenced(
+// CHECK-NOT: cir.unsequenced
+int sequenced(int i) { return (i++, i++); }
+
+#ifndef __cplusplus
+struct S { int x, y; };
+// C-LABEL: @initializer(
+// C-NOT: cir.unsequenced
+void initializer(struct S *s, int i) { *s = (struct S){i++, i++}; }
+#else
+// CXX-LABEL: @shift(
+// CXX-NOT: cir.unsequenced
+// CXX: cir.call {{.*}}@f
+// CXX: cir.unsequenced
+int shift(int i) { return f() << (i++ + i++); }
+// CXX-LABEL: @throws(
+// CXX-NOT: cir.unsequenced
+// CXX: cir.throw
+int throws(int i) { return (throw 1, i++ + i++); }
+#endif
 #ifdef __cplusplus
 }
 #endif

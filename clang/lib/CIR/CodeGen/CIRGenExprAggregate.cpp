@@ -148,7 +148,10 @@ public:
 
   void emitNullInitializationToLValue(mlir::Location loc, LValue lv);
 
-  void Visit(Expr *e) { StmtVisitor<AggExprEmitter>::Visit(e); }
+  void Visit(Expr *e) {
+    cgf.emitUnsequencedCheck(e);
+    StmtVisitor<AggExprEmitter>::Visit(e);
+  }
 
   void VisitArraySubscriptExpr(ArraySubscriptExpr *e) {
     emitAggLoadOfLValue(e);

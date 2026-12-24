@@ -129,6 +129,7 @@ public:
   //===--------------------------------------------------------------------===//
 
   mlir::Value Visit(Expr *e) {
+    cgf.emitUnsequencedCheck(e);
     return StmtVisitor<ScalarExprEmitter, mlir::Value>::Visit(e);
   }
 
@@ -1886,6 +1887,7 @@ mlir::Value ScalarExprEmitter::emitPromoted(const Expr *e,
     switch (bo->getOpcode()) {
 #define HANDLE_BINOP(OP)                                                       \
   case BO_##OP:                                                                \
+    cgf.emitUnsequencedCheck(bo);                                              \
     return emit##OP(emitBinOps(bo, promotionType));
       HANDLE_BINOP(Add)
       HANDLE_BINOP(Sub)
@@ -2001,21 +2003,60 @@ CIRGenFunction::emitCompoundAssignmentLValue(const CompoundAssignOperator *e) {
   llvm_unreachable("Unhandled compound assignment operator");
 }
 
+// Cache a region's sites once. The checker deliberately skips conditional
+// operands: start new regions for them only when they are actually emitted.
+// The nearest common ancestor of a pair is where both accesses belong, not
+// an enclosing comma, call, assignment or other sequenced expression.
+void CIRGenFunction::emitUnsequencedCheck(const Expr *e) {
+  if (!cgm.sema || e->isInstantiationDependent())
+    return;
+  if (!unsequencedSites.contains(e)) {
+    llvm::SmallDenseMap<const Expr *, const Expr *, 16> parent;
+    llvm::SmallVector<const Expr *, 16> work{e};
+    while (!work.empty()) {
+      const Expr *cur = work.pop_back_val();
+      if (!unsequencedSites.try_emplace(cur, nullptr).second)
+        continue;
+      auto add = [&](const Expr *child) {
+        parent.try_emplace(child, cur);
+        work.push_back(child);
+      };
+      if (auto *co = dyn_cast<AbstractConditionalOperator>(cur))
+        add(co->getCond());
+      else if (auto *bo = dyn_cast<BinaryOperator>(cur); bo && bo->isLogicalOp())
+        add(bo->getLHS());
+      else
+        for (const Stmt *s : cur->children())
+          if (auto *child = dyn_cast_or_null<Expr>(s))
+            add(child);
+    }
+    if (e->HasSideEffects(getContext()))
+      forEachUnsequencedAccess(*cgm.sema, e, [&](const Expr *mod, const Expr *use) {
+        llvm::SmallDenseSet<const Expr *, 16> ancestors;
+        for (auto *p = mod; p; p = parent.lookup(p))
+          ancestors.insert(p);
+        for (auto *p = use; p; p = parent.lookup(p)) {
+          if (!ancestors.contains(p))
+            continue;
+          unsequencedSites[p] = mod;
+          break;
+        }
+      });
+  }
+  if (const Expr *mod = unsequencedSites.lookup(e)) {
+    auto loc = getLoc(mod->getExprLoc());
+    cir::AssumeOp::create(builder, loc, builder.getFalse(loc),
+                          cir::AssumeBundleKind::None, mlir::ValueRange{})
+        ->setAttr("cir.unsequenced", builder.getUnitAttr());
+  }
+}
+
 /// Emit the computation of the specified expression of scalar type.
 mlir::Value CIRGenFunction::emitScalarExpr(const Expr *e,
                                            bool ignoreResultAssign) {
   assert(e && hasScalarEvaluationKind(e->getType()) &&
          "Invalid scalar expression to emit");
 
-  if (cgm.sema && !e->isInstantiationDependent() &&
-      e->HasSideEffects(getContext())) {
-    forEachUnsequencedAccess(*cgm.sema, e, [&](const Expr *mod, const Expr *) {
-      auto loc = getLoc(mod->getExprLoc());
-      cir::AssumeOp::create(builder, loc, builder.getFalse(loc),
-                            cir::AssumeBundleKind::None, mlir::ValueRange{})
-          ->setAttr("cir.unsequenced", builder.getUnitAttr());
-    });
-  }
   return ScalarExprEmitter(*this, builder, ignoreResultAssign)
       .Visit(const_cast<Expr *>(e));
 }

@@ -57,6 +57,7 @@ public:
   //===--------------------------------------------------------------------===//
 
   mlir::Value Visit(Expr *e) {
+    cgf.emitUnsequencedCheck(e);
     return StmtVisitor<ComplexExprEmitter, mlir::Value>::Visit(e);
   }
 

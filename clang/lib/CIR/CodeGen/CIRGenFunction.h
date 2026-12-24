@@ -385,6 +385,9 @@ public:
   // enter/leave scopes.
   llvm::DenseMap<const Expr *, mlir::Value> vlaSizeMap;
 
+  // A null value means the expression has been checked but is not a site.
+  llvm::DenseMap<const Expr *, const Expr *> unsequencedSites;
+
 public:
   /// A non-RAII class containing all the information about a bound
   /// opaque value.  OpaqueValueMapping, below, is a RAII wrapper for
@@ -2176,6 +2179,8 @@ public:
                               mlir::NamedAttrList attrs = {});
 
   void emitInvariantStart(CharUnits size, mlir::Value addr, mlir::Location loc);
+
+  void emitUnsequencedCheck(const clang::Expr *e);
 
   /// Emit the computation of the specified expression of scalar type.
   mlir::Value emitScalarExpr(const clang::Expr *e,
