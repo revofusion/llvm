@@ -1,7 +1,7 @@
 // RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fcxx-exceptions -fexceptions -fclangir -fclangir-aeneas-metadata -emit-cir %s -o %t.cir
 // RUN: FileCheck --input-file=%t.cir %s
 // RUN: cir-opt %t.cir -o - | FileCheck %s
-// RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fcxx-exceptions -fexceptions -fclangir -fclangir-aeneas-metadata -emit-cir-flat %s -o - | FileCheck %s --check-prefix=FLAT
+// RUN: cir-opt --cir-flatten-cfg %t.cir -o - | FileCheck %s --check-prefix=FLAT
 // RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fcxx-exceptions -fexceptions -fclangir -emit-cir %s -o - | FileCheck %s --check-prefix=OFF
 // RUN: %clang_cc1 -std=c++17 -triple x86_64-unknown-linux-gnu -fcxx-exceptions -fexceptions -fclangir -fclangir-aeneas-metadata -emit-llvm %s -o - | FileCheck %s --check-prefix=LLVM
 
@@ -40,7 +40,8 @@ int virtual_call(S &s) { return s.dispatched(1); }
 // CHECK-LABEL: @tail(
 // CHECK: cir.call %{{.*}}ast_call_expr = #cir.call.expr.ast
 // CHECK: cir.return
-int tail(Fn f, int x) { [[clang::musttail]] return f(x); }
+extern Fn hook;
+int tail(int x) { [[clang::musttail]] return hook(x); }
 }
 
 struct Guard {

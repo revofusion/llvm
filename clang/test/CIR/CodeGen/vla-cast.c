@@ -13,7 +13,8 @@ int row(int n, void *q) { return ((int (*)[n])q)[1][0]; }
 // CIR-LABEL: cir.func {{.*}} @row
 // CIR:         %[[N:.*]] = cir.load {{.*}} : !cir.ptr<!s32i>, !s32i
 // CIR:         %[[LEN:.*]] = cir.cast integral %[[N]] : !s32i -> !u64i
-// CIR:         cir.mul {{.*}}%[[LEN]]
+// CIR:         %[[ROW:.*]] = cir.cast integral %[[LEN]] : !u64i -> !s64i
+// CIR:         cir.mul nsw {{.*}}%[[ROW]]
 
 // LLVM-LABEL: define {{.*}} i32 @row(
 // LLVM:         %[[N:.*]] = load i32, ptr

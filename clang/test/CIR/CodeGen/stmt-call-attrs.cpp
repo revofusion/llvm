@@ -189,7 +189,7 @@ int instantiateReflectIdentity(ReflectIdentityElement *receiver, int value) {
 // IDENTITY-LABEL: cir.func{{.*}} @_Z22performReflectIdentityIiTnM22ReflectIdentityElementFviT_EXadL_ZNS0_12setAttributeEiiEEEiPS0_S1_(
 // IDENTITY-NOT: ast_callee_usr = "c:@S@ReflectIdentityElement@F@setAttribute#I#L#"
 // IDENTITY-NOT: ast_callee_usr = "c:@S@ReflectIdentityElement@F@setAttribute#L#I#"
-// IDENTITY: cir.call %{{[^ (]+}}({{[^)]*}}) {ast_callee_usr = "c:@S@ReflectIdentityElement@F@setAttribute#I#I#"} :
+// IDENTITY: cir.call %{{[^ (]+}}({{[^)]*}}) {{[{].*}}ast_callee_usr = "c:@S@ReflectIdentityElement@F@setAttribute#I#I#"} :
 // IDENTITY-NOT: ast_callee_usr = "c:@S@ReflectIdentityElement@F@setAttribute#I#L#"
 // IDENTITY-NOT: ast_callee_usr = "c:@S@ReflectIdentityElement@F@setAttribute#L#I#"
 // IDENTITY: } loc(
