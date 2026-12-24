@@ -1851,8 +1851,14 @@ mlir::Value CIRGenFunction::emitCXXNewExpr(const CXXNewExpr *e) {
   // allocation, inside the allocation null-check. Materialize the merge slot
   // in the block enclosing both regions so neither a cleanup-local nor a
   // branch-local SSA value escapes its defining region.
+  // Placement new ends the object that was in the storage. Without a
+  // constructor call and with its result unused, only the slot shows that.
+  const CXXConstructExpr *ctor = e->getConstructExpr();
+  bool showsReuse = cgm.shouldEmitAeneasMetadata() &&
+                    allocator->isReservedGlobalPlacementOperator() &&
+                    (!ctor || ctor->getConstructor()->isTrivial());
   Address resultPtr = Address::invalid();
-  if (useNewDeleteCleanup || nullCheck) {
+  if (useNewDeleteCleanup || nullCheck || showsReuse) {
     mlir::Type resultTy = builder.getPointerTo(elementTy);
     resultPtr = createTempAlloca(
         resultTy, allocation.getAlignment(), getLoc(e->getSourceRange()),
