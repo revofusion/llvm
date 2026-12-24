@@ -519,6 +519,13 @@ mlir::LogicalResult ItaniumEHLowering::lowerEhInitiate(
           lowerDispatch(op, exnPtr, typeId, deadOps);
         }
       } else if (auto op = mlir::dyn_cast<cir::EhTerminateOp>(user)) {
+        // The landing pad must stop every exception, also one that a typed
+        // handler on the way here doesn't match. If the token comes through a
+        // block argument, a sibling initiate can share this op. Then lower it
+        // once and erase it later, like a dispatch.
+        inflightOp.setCatchAllAttr(builder.getUnitAttr());
+        if (llvm::is_contained(deadOps, op.getOperation()))
+          continue;
         auto [exnPtr, typeId] = ehTokenMap.lookup(op.getEhToken());
         ensureClangCallTerminate(op.getLoc());
         builder.setInsertionPoint(op);
@@ -530,7 +537,10 @@ mlir::LogicalResult ItaniumEHLowering::lowerEhInitiate(
         call->setAttr(cir::CIRDialect::getNoReturnAttrName(),
                       builder.getUnitAttr());
         cir::UnreachableOp::create(builder, op.getLoc());
-        op.erase();
+        if (op.getEhToken() == rootToken)
+          op.erase();
+        else
+          deadOps.push_back(op);
       } else if (auto op = mlir::dyn_cast<cir::ResumeOp>(user)) {
         auto [exnPtr, typeId] = ehTokenMap.lookup(op.getEhToken());
         builder.setInsertionPoint(op);

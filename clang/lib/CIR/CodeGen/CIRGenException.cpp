@@ -484,6 +484,84 @@ void CIRGenFunction::emitBeginCatch(const CXXCatchStmt *catchStmt,
                  catchStmt->getBeginLoc());
 }
 
+/// Whether an exception can start or pass through an operation of `fn`.
+static bool mayUnwind(cir::FuncOp fn) {
+  return fn
+      .walk([](mlir::Operation *op) {
+        bool unwinds = isa<cir::ThrowOp>(op);
+        if (auto call = dyn_cast<cir::CallOp>(op))
+          unwinds = !call.getNothrow();
+        else if (auto dynCast = dyn_cast<cir::DynamicCastOp>(op))
+          unwinds = dynCast.getKind() == cir::DynamicCastKind::Ref;
+        else if (auto deleteArray = dyn_cast<cir::DeleteArrayOp>(op))
+          unwinds = deleteArray.getDtorMayThrow();
+        return unwinds ? mlir::WalkResult::interrupt()
+                       : mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// Classic codegen pushes a terminate scope in EmitStartEHSpec. A call is only
+// marked nothrow if the type of the callee at the call says so, which isn't the
+// case for a call through a pointer or a virtual call. So the body has to stop
+// the exception. Move it into a `cir.try` whose unwind region terminates.
+void CIRGenFunction::emitNoexceptTerminate(cir::FuncOp fn,
+                                           const FunctionDecl *fd) {
+  if (!getLangOpts().CXXExceptions || getLangOpts().EHAsynch ||
+      (getLangOpts().CUDA && getLangOpts().CUDAIsDevice))
+    return;
+  const auto *proto = fd->getType()->getAs<FunctionProtoType>();
+  if (!proto)
+    return;
+
+  // Before C++17, throw() calls std::unexpected, which calls std::terminate
+  // unless the program replaces the handler. That is not modeled here.
+  const bool hasThrowList = proto->getExceptionSpecType() == EST_Dynamic;
+  if (!hasThrowList && proto->canThrow() != CT_Cannot)
+    return;
+  if (!mayUnwind(fn))
+    return;
+  if (hasThrowList) {
+    cgm.errorNYI(fd->getSourceRange(), "dynamic exception specification");
+    return;
+  }
+
+  if (!fn.getPersonality())
+    fn.setPersonality(getPersonalityFn(cgm, EHPersonality::get(*this)));
+
+  // Keep the allocas in the entry block and move everything else out of it.
+  mlir::Region &fnRegion = fn.getBody();
+  mlir::Block &entry = fnRegion.front();
+  mlir::Block *body = entry.splitBlock(entry.begin());
+  for (mlir::Operation &op : llvm::make_early_inc_range(*body))
+    if (auto alloca = dyn_cast<cir::AllocaOp>(op);
+        alloca && !alloca.getDynAllocSize())
+      op.moveBefore(&entry, entry.end());
+
+  mlir::OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToEnd(&entry);
+  auto tryOp = cir::TryOp::create(
+      builder, fn.getLoc(),
+      /*tryBuilder=*/[](mlir::OpBuilder &, mlir::Location) {},
+      /*handlersBuilder=*/
+      [&](mlir::OpBuilder &b, mlir::Location loc,
+          mlir::OperationState &result) {
+        mlir::Block *unwindBlock = b.createBlock(
+            result.addRegion(), /*insertPt=*/{},
+            {cir::EhTokenType::get(&getMLIRContext())}, {loc});
+        cir::EhTerminateOp::create(b, loc, unwindBlock->getArgument(0));
+      });
+  tryOp.setHandlerTypesAttr(mlir::ArrayAttr::get(
+      &getMLIRContext(), {cir::UnwindAttr::get(&getMLIRContext())}));
+  // The body ends in its own returns.
+  cir::UnreachableOp::create(builder, fn.getLoc());
+
+  mlir::Region &tryRegion = tryOp.getTryRegion();
+  tryRegion.front().erase();
+  tryRegion.getBlocks().splice(tryRegion.end(), fnRegion.getBlocks(),
+                               body->getIterator(), fnRegion.end());
+}
+
 mlir::LogicalResult
 CIRGenFunction::emitCXXTryStmt(const CXXTryStmt &s,
                                cxxTryBodyEmitter &bodyCallback,

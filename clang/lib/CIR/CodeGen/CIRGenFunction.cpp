@@ -946,6 +946,7 @@ cir::FuncOp CIRGenFunction::generateCode(clang::GlobalDecl gd, cir::FuncOp fn,
   }
 
   eraseEmptyAndUnusedBlocks(fn);
+  emitNoexceptTerminate(fn, funcDecl);
   return fn;
 }
 
