@@ -1301,7 +1301,7 @@ void CIRGenFunction::pushIrregularPartialArrayCleanup(
     mlir::Value arrayBegin, Address arrayEndPointer, QualType elementType,
     CharUnits elementAlign, Destroyer *destroyer,
     std::optional<uint64_t> arrayExtent) {
-  ehStack.pushCleanup<IrregularPartialArrayDestroy>(
+  pushCleanupAndDeferDeactivation<IrregularPartialArrayDestroy>(
       EHCleanup, arrayBegin, arrayEndPointer, elementType, elementAlign,
       destroyer, arrayExtent);
 }
