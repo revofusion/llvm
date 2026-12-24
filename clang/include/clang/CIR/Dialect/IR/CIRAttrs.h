@@ -28,6 +28,7 @@
 //===----------------------------------------------------------------------===//
 
 namespace clang {
+class CallExpr;
 class FunctionDecl;
 class RecordDecl;
 class VarDecl;

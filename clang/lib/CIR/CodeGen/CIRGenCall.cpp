@@ -1613,6 +1613,13 @@ RValue CIRGenFunction::emitCall(const CIRGenFunctionInfo &funcInfo,
       emitCallLikeOp(*this, loc, indirectFuncTy, indirectFuncVal, directFuncOp,
                      cirCallArgs, isInvoke, attrs, argAttrs, retAttrs);
 
+  // CIR types are not source types: `long` and `long long` are both !s64i. Keep
+  // the expression, whose callee has the source type. A location can't identify
+  // it, because `f()` and `f()(1)` start at the same place.
+  if (indirectFuncVal && callExpr && cgm.shouldEmitAeneasMetadata())
+    theCall->setAttr("ast_call_expr", cir::ASTCallExprAttr::get(
+                                          &getMLIRContext(), callExpr));
+
   if (isMustTailCall)
     emittedMustTailCall = theCall.getOperation();
 
