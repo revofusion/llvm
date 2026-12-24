@@ -416,6 +416,16 @@ static mlir::Value emitArgumentDemotion(CIRGenFunction &cgf, const VarDecl *var,
   if (value.getType() == ty)
     return value;
 
+  // _Bool is not an integer type in CIR. Keep the low bit, like the truncation
+  // to i1 in classic CodeGen.
+  if (mlir::isa<cir::BoolType>(ty)) {
+    CIRGenBuilderTy &builder = cgf.getBuilder();
+    mlir::Location loc = value.getLoc();
+    mlir::Value one = builder.getConstInt(loc, value.getType(), 1);
+    return builder.createCast(cir::CastKind::int_to_bool,
+                              builder.createAnd(loc, value, one), ty);
+  }
+
   assert((mlir::isa<cir::IntType>(ty) || cir::isAnyFloatingPointType(ty)) &&
          "unexpected promotion type");
 

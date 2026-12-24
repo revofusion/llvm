@@ -8,7 +8,7 @@
 // CIR: cir.func {{.*}}@foo(%arg0: !s32i
 // CIR:   %0 = cir.alloca "x" {{.*}} init : !cir.ptr<!s16i>
 // CIR:   %1 = cir.cast integral %arg0 : !s32i -> !s16i
-// CIR:   cir.store %1, %0 : !s16i, !cir.ptr<!s16i>
+// CIR:   cir.store %1, %0{{.*}} : !s16i, !cir.ptr<!s16i>
 // expected-warning@+1 {{a function definition without a prototype is deprecated}}
 void foo(x) short x; {}
 
@@ -26,7 +26,7 @@ void foo(x) short x; {}
 // CIR: cir.func{{.*}}no_proto dso_local @bar(%arg0: !cir.double
 // CIR:   %0 = cir.alloca "f" {{.*}} init : !cir.ptr<!cir.float>
 // CIR:   %1 = cir.cast floating %arg0 : !cir.double -> !cir.float
-// CIR:   cir.store %1, %0 : !cir.float, !cir.ptr<!cir.float>
+// CIR:   cir.store %1, %0{{.*}} : !cir.float, !cir.ptr<!cir.float>
 // expected-warning@+1 {{a function definition without a prototype is deprecated}}
 void bar(f) float f; {}
 
@@ -40,3 +40,19 @@ void bar(f) float f; {}
 // OGCG:   %[[F_PTR:.*]] = alloca float, align 4
 // OGCG:   %[[F:.*]] = fptrunc double %0 to float
 // OGCG:   store float %[[F]], ptr %[[F_PTR]], align 4
+
+// CIR: cir.func {{.*}}@baz(%arg0: !s32i
+// CIR:   %[[B_PTR:.*]] = cir.alloca "b" {{.*}} init : !cir.ptr<!cir.bool>
+// CIR:   %[[ONE:.*]] = cir.const #cir.int<1> : !s32i
+// CIR:   %[[LOW:.*]] = cir.and %arg0, %[[ONE]] : !s32i
+// CIR:   %[[B:.*]] = cir.cast int_to_bool %[[LOW]] : !s32i -> !cir.bool
+// CIR:   cir.store %[[B]], %[[B_PTR]]{{.*}} : !cir.bool, !cir.ptr<!cir.bool>
+// expected-warning@+1 {{a function definition without a prototype is deprecated}}
+void baz(b) _Bool b; {}
+
+// LLVM: define{{.*}} void @baz(i32 noundef %0)
+// LLVM:   %[[LOW:.*]] = and i32 %0, 1
+// LLVM:   icmp ne i32 %[[LOW]], 0
+
+// OGCG: define{{.*}} void @baz(i32 noundef %0)
+// OGCG:   trunc i32 %0 to i1

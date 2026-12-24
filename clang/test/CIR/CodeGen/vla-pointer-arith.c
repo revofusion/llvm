@@ -73,3 +73,28 @@ void test_vla_ptr_dec(int n) {
 // OGCG:         %[[NEG:.*]] = sub nsw i64 0, %{{.*}}
 // OGCG:         getelementptr inbounds i32, ptr %{{.*}}, i64 %[[NEG]]
 
+
+long test_vla_ptr_diff(int n, int m, int (*p)[n][m], int (*q)[n][m]) {
+  n = m = 0;
+  return q - p;
+}
+
+// The difference is divided by the row length saved on entry.
+
+// CIR-LABEL: @test_vla_ptr_diff
+// CIR:         %[[N:.*]] = cir.cast integral %{{.*}} : !s32i -> !u64i
+// CIR:         %[[M:.*]] = cir.cast integral %{{.*}} : !s32i -> !u64i
+// CIR:         %[[DIFF:.*]] = cir.ptr_diff {{.*}} : !cir.ptr<!s32i> -> !s64i
+// CIR:         %[[ROW:.*]] = cir.mul nuw %[[N]], %[[M]] : !u64i
+// CIR:         %[[LEN:.*]] = cir.cast integral %[[ROW]] : !u64i -> !s64i
+// CIR:         cir.div %[[DIFF]], %[[LEN]] : !s64i
+
+// LLVM-LABEL: @test_vla_ptr_diff
+// LLVM:         %[[DIFF:.*]] = sdiv exact i64 %{{.*}}, 4
+// LLVM:         %[[ROW:.*]] = mul nuw i64 %{{.*}}, %{{.*}}
+// LLVM:         sdiv i64 %[[DIFF]], %[[ROW]]
+
+// OGCG-LABEL: @test_vla_ptr_diff
+// OGCG:         %[[ROW:.*]] = mul nuw i64 %{{.*}}, %{{.*}}
+// OGCG:         %[[SIZE:.*]] = mul nuw i64 4, %[[ROW]]
+// OGCG:         sdiv exact i64 %{{.*}}, %[[SIZE]]
