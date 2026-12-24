@@ -236,6 +236,7 @@ Address CIRGenFunction::emitPointerWithAlignment(const Expr *expr,
     }
 
     case CK_AnyPointerToBlockPointerCast:
+    case CK_AtomicToNonAtomic:
     case CK_BaseToDerived:
     case CK_BaseToDerivedMemberPointer:
     case CK_BlockPointerToObjCPointerCast:
@@ -260,7 +261,6 @@ Address CIRGenFunction::emitPointerWithAlignment(const Expr *expr,
     case CK_ARCExtendBlockObject:
     case CK_ARCProduceObject:
     case CK_ARCReclaimReturnedObject:
-    case CK_AtomicToNonAtomic:
     case CK_BooleanToSignedIntegral:
     case CK_ConstructorConversion:
     case CK_CopyAndAutoreleaseBlockObject:
