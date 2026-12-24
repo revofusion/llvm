@@ -651,6 +651,10 @@ public:
   RValue emitAtomicLoad(LValue lvalue, SourceLocation loc, cir::MemOrder order,
                         bool isVolatile = false,
                         AggValueSlot slot = AggValueSlot::ignored());
+  /// Emit one seq_cst read-modify-write of an _Atomic integer and return the
+  /// old value, or null if the target needs a library call for it.
+  mlir::Value emitAtomicFetch(LValue obj, cir::AtomicFetchKind kind,
+                              mlir::Value operand, SourceLocation loc);
   std::pair<RValue, mlir::Value> emitAtomicCompareExchange(
       LValue obj, RValue expected, RValue desired, SourceLocation loc,
       cir::MemOrder successOrder = cir::MemOrder::SequentiallyConsistent,

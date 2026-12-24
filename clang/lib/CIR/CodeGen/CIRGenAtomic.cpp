@@ -1400,6 +1400,22 @@ RValue CIRGenFunction::emitAtomicLoad(LValue lvalue, SourceLocation loc,
   return info.emitAtomicLoad(slot, loc, /*asValue=*/true, order, isVolatile);
 }
 
+mlir::Value CIRGenFunction::emitAtomicFetch(LValue obj,
+                                            cir::AtomicFetchKind kind,
+                                            mlir::Value operand,
+                                            SourceLocation loc) {
+  mlir::Location mlirLoc = getLoc(loc);
+  AtomicInfo atomics(*this, obj, mlirLoc);
+  if (atomics.shouldUseLibCall())
+    return {};
+  return cir::AtomicFetchOp::create(
+             builder, mlirLoc, atomics.getAtomicAddress().getPointer(), operand,
+             kind, cir::MemOrder::SequentiallyConsistent,
+             cir::SyncScopeKind::System, obj.isVolatileQualified(),
+             /*fetch_first=*/true)
+      .getResult();
+}
+
 std::pair<RValue, mlir::Value> CIRGenFunction::emitAtomicCompareExchange(
     LValue obj, RValue expected, RValue desired, SourceLocation loc,
     cir::MemOrder successOrder, cir::MemOrder failureOrder, bool isWeak) {

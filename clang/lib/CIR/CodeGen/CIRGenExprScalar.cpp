@@ -614,6 +614,16 @@ public:
   mlir::Value VisitUnaryPreInc(const UnaryOperator *e) {
     return VisitUnaryPrePostIncDec(e);
   }
+  /// Keep the arithmetic of an atomic read-modify-write alive when its result is
+  /// not used. Otherwise it is deleted as dead, and with it the only trace of a
+  /// signed overflow.
+  void emitAtomicResultStore(mlir::Value value, QualType type,
+                             mlir::Location loc) {
+    Address addr = cgf.createMemTemp(type, loc, ".atomic.res");
+    cgf.emitStoreOfScalar(value, cgf.makeAddrLValue(addr, type),
+                          /*isInit=*/true);
+  }
+
   mlir::Value emitScalarPrePostIncDec(const UnaryOperator *e, LValue lv) {
     if (cgf.getLangOpts().OpenMP)
       cgf.cgm.errorNYI(e->getSourceRange(), "inc/dec OpenMP");
@@ -732,6 +742,22 @@ public:
     if (const auto *atomicTy = type->getAs<AtomicType>()) {
       QualType valTy = atomicTy->getValueType();
       mlir::Location mlirLoc = cgf.getLoc(e->getSourceRange());
+      // Without promotion this is one read-modify-write. The result is computed
+      // separately, so that signed overflow stays undefined (C17 6.5.16.2p3).
+      if (valTy->isIntegerType() && !valTy->isBooleanType() &&
+          !cgf.getContext().isPromotableIntegerType(valTy)) {
+        mlir::Value one = builder.getConstInt(
+            mlirLoc, mlir::cast<cir::IntType>(cgf.convertType(valTy)), 1);
+        if (mlir::Value old = cgf.emitAtomicFetch(
+                lv,
+                e->isIncrementOp() ? cir::AtomicFetchKind::Add
+                                   : cir::AtomicFetchKind::Sub,
+                one, e->getExprLoc())) {
+          mlir::Value next = computeIncDecValue(old, valTy);
+          emitAtomicResultStore(next, valTy, mlirLoc);
+          return e->isPrefix() ? next : old;
+        }
+      }
       mlir::Value initVal =
           cgf.emitAtomicLoad(lv, e->getExprLoc(), cir::MemOrder::Relaxed,
                              lv.isVolatileQualified())
@@ -1645,6 +1671,25 @@ public:
   }
 };
 
+/// The atomic read-modify-write that does the same as a compound assignment.
+static std::optional<cir::AtomicFetchKind>
+getAtomicFetchKind(BinaryOperatorKind opcode) {
+  switch (opcode) {
+  case BO_AddAssign:
+    return cir::AtomicFetchKind::Add;
+  case BO_SubAssign:
+    return cir::AtomicFetchKind::Sub;
+  case BO_AndAssign:
+    return cir::AtomicFetchKind::And;
+  case BO_OrAssign:
+    return cir::AtomicFetchKind::Or;
+  case BO_XorAssign:
+    return cir::AtomicFetchKind::Xor;
+  default:
+    return std::nullopt;
+  }
+}
+
 LValue ScalarExprEmitter::emitCompoundAssignLValue(
     const CompoundAssignOperator *e,
     mlir::Value (ScalarExprEmitter::*func)(const BinOpInfo &),
@@ -1686,6 +1731,23 @@ LValue ScalarExprEmitter::emitCompoundAssignLValue(
     QualType valTy = atomicTy->getValueType();
     mlir::Location mlirLoc = cgf.getLoc(e->getSourceRange());
     SourceLocation loc = e->getExprLoc();
+    // If the arithmetic is done in the type of the object, this is one
+    // read-modify-write. The result is computed separately, so that signed
+    // overflow stays undefined (C17 6.5.16.2p3), unlike in atomic_fetch_add.
+    if (std::optional<cir::AtomicFetchKind> kind =
+            getAtomicFetchKind(e->getOpcode());
+        kind && valTy->isIntegerType() &&
+        cgf.getContext().hasSameUnqualifiedType(valTy,
+                                                e->getComputationLHSType()) &&
+        cgf.getContext().hasSameUnqualifiedType(
+            valTy, e->getComputationResultType())) {
+      opInfo.lhs = cgf.emitAtomicFetch(lhsLV, *kind, opInfo.rhs, loc);
+      if (opInfo.lhs) {
+        result = (this->*func)(opInfo);
+        emitAtomicResultStore(result, valTy, mlirLoc);
+        return lhsLV;
+      }
+    }
     mlir::Value initVal =
         cgf.emitAtomicLoad(lhsLV, loc, cir::MemOrder::Relaxed,
                            lhsLV.isVolatileQualified())
