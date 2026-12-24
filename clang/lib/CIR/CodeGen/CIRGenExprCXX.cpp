@@ -1895,6 +1895,12 @@ mlir::Value CIRGenFunction::emitCXXNewExpr(const CXXNewExpr *e) {
          cgm.shouldEmitAeneasMetadata()))
       cgm.setScalarNewResultMetadata(
           mlir::cast<cir::CastOp>(result.getPointer().getDefiningOp()), e);
+    // The mark lets a consumer tell the start of a new object from a cast. A
+    // scalar has the attribute above instead.
+    else if (!e->isArray() && allocator->isReservedGlobalPlacementOperator() &&
+             result.getPointer() != allocation.getPointer())
+      result.getPointer().getDefiningOp()->setAttr("ast_placement_new",
+                                                   builder.getUnitAttr());
 
     // Store the result before initialization. The normal continuation reloads
     // it only after the cleanup and allocation-null-check regions have closed.
