@@ -432,6 +432,7 @@ public:
   }
 
   mlir::Value VisitExplicitCastExpr(ExplicitCastExpr *e) {
+    cgf.cgm.emitExplicitCastExprType(e, &cgf);
     return VisitCastExpr(e);
   }
 

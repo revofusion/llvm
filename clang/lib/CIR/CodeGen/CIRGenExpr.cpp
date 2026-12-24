@@ -166,7 +166,7 @@ Address CIRGenFunction::emitPointerWithAlignment(const Expr *expr,
   // Casts:
   if (auto const *ce = dyn_cast<CastExpr>(expr)) {
     if (const auto *ece = dyn_cast<ExplicitCastExpr>(ce))
-      cgm.emitExplicitCastExprType(ece);
+      cgm.emitExplicitCastExprType(ece, this);
 
     switch (ce->getCastKind()) {
     // Non-converting casts (but not C's implicit conversion from void*).

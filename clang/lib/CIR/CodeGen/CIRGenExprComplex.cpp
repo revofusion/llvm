@@ -156,7 +156,7 @@ public:
   }
   mlir::Value VisitCastExpr(CastExpr *e) {
     if (const auto *ece = dyn_cast<ExplicitCastExpr>(e))
-      cgf.cgm.emitExplicitCastExprType(ece);
+      cgf.cgm.emitExplicitCastExprType(ece, &cgf);
     if (e->changesVolatileQualification())
       return emitLoadOfLValue(e);
     return emitCast(e->getCastKind(), e->getSubExpr(), e->getType());
