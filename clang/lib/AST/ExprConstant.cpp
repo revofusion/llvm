@@ -17434,9 +17434,13 @@ bool IntExprEvaluator::VisitBuiltinCallExpr(const CallExpr *E,
       MaxLength = N.getZExtValue();
     }
 
-    // Empty substrings compare equal by definition.
-    if (MaxLength == 0u)
+    // Empty substrings compare equal by definition. At run time the pointers
+    // must be valid even so (C17 7.24.1p2), so keep a call that passes null.
+    if (MaxLength == 0u) {
+      if (!Info.InConstantContext && (!String1.Base || !String2.Base))
+        return false;
       return Success(0, E);
+    }
 
     if (!String1.checkNullPointerForFoldAccess(Info, E, AK_Read) ||
         !String2.checkNullPointerForFoldAccess(Info, E, AK_Read) ||
