@@ -19,9 +19,9 @@ void test_reserved_placement_new(void *p) {
 // CIR-LABEL:   cir.func {{.*}} @_Z27test_reserved_placement_newPv(
 // CIR-SAME:                                   %[[ARG0:.*]]: !cir.ptr<!void>
 // CIR:           %[[P:.*]] = cir.alloca "p" {{.*}} init : !cir.ptr<!cir.ptr<!void>>
-// CIR:           cir.store %[[ARG0]], %[[P]] : !cir.ptr<!void>, !cir.ptr<!cir.ptr<!void>>
+// CIR:           cir.store %[[ARG0]], %[[P]] {cir.parameter_initialization = {{.*}}role = "source"}} : !cir.ptr<!void>, !cir.ptr<!cir.ptr<!void>>
 // CIR:           %[[PTR:.*]] = cir.load{{.*}} %[[P]] : !cir.ptr<!cir.ptr<!void>>, !cir.ptr<!void>
-// CIR:           %[[PTR_A:.*]] = cir.cast bitcast %[[PTR]] {ast_placement_new} : !cir.ptr<!void> -> !cir.ptr<!rec_A>
+// CIR:           %[[PTR_A:.*]] = cir.cast bitcast %[[PTR]] : !cir.ptr<!void> -> !cir.ptr<!rec_A> {ast_placement_new}
 // CIR:           cir.call @_ZN1AC1Ev(%[[PTR_A]]) {ast_constructor_call = {callee_symbol = "_ZN1AC1Ev", canonical_symbol = "_ZN1AC1Ev", constructor_usr = "c:@S@A@F@A#", variant = "complete"}} : (!cir.ptr<!rec_A>{{.*}}) -> ()
 
 // LLVM-LABEL: define dso_local void @_Z27test_reserved_placement_newPv(
