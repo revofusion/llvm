@@ -87,6 +87,10 @@ private:
 class DestructedTemporaryFinder
     : public RecursiveASTVisitor<DestructedTemporaryFinder> {
 public:
+  // `a < b` can call operator<=> and compare its result, which is a temporary
+  // of the implicit form only.
+  bool shouldVisitImplicitCode() const { return true; }
+
   bool VisitCXXBindTemporaryExpr(CXXBindTemporaryExpr *) { return false; }
 
   // Default arguments and initializers aren't children of the expression that

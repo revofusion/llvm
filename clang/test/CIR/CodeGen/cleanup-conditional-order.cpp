@@ -74,3 +74,28 @@ void nested_full_expression(bool c) { use(c ? D{}.a : 0); }
 // LLVM: call void @_ZN1SC1Ei
 // LLVM: call void @_ZN1SD1Ev
 // LLVM: call void @_Z3usei
+
+struct Order {
+  int s;
+  ~Order();
+  bool operator<(int z) const;
+};
+struct K {
+  Order operator<=>(const K &) const;
+};
+
+// The result of operator<=> is a temporary, although the source doesn't name
+// it.
+bool rewritten(bool c, K &a, K &b) { return c ? (a < b) : false; }
+// CIR-LABEL: cir.func {{.*}} @_Z9rewrittenbR1KS0_
+// CIR: cir.cleanup.scope {
+// CIR:   cir.ternary
+// CIR:     cir.call @_ZNK1KssERKS_
+// CIR:     cir.call @_ZNK5OrderltEi
+// CIR: } cleanup normal {
+// CIR:   cir.if
+// CIR:     cir.call @_ZN5OrderD1Ev
+// LLVM-LABEL: define {{.*}} @_Z9rewrittenbR1KS0_
+// LLVM: call {{.*}} @_ZNK1KssERKS_
+// LLVM: call {{.*}} @_ZNK5OrderltEi
+// LLVM: call void @_ZN5OrderD1Ev
