@@ -4423,7 +4423,9 @@ def CIR_DeleteArrayOp : CIR_Op<"delete_array"> {
     operator delete call.
 
     The `element_alignment` attribute preserves the required AST alignment of
-    the destroyed base element type in bytes for an aligned delete call.
+    the destroyed base element type in bytes. It is the argument of an aligned
+    delete call and determines the size of the array cookie. The alignment of
+    the CIR type can be smaller.
 
     The `element_dtor` attribute, when present, specifies the destructor to call
     on each array element before deallocation.

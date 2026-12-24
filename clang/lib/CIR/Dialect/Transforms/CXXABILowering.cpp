@@ -680,6 +680,9 @@ mlir::LogicalResult CIRDeleteArrayOpABILowering::matchAndRewrite(
     return rewriter.notifyMatchFailure(
         op, "aligned delete is missing its AST element alignment");
   uint64_t deleteAlignment = elementAlignment.value_or(0);
+  clang::CharUnits cookieElementAlign = clang::CharUnits::fromQuantity(
+      elementAlignment ? *elementAlignment
+                       : dl.getTypePreferredAlignment(ptrTy.getPointee()));
 
   const CIRCXXABI &cxxABI = lowerModule->getCXXABI();
   CIRBaseBuilderTy cirBuilder(rewriter);
@@ -698,8 +701,8 @@ mlir::LogicalResult CIRDeleteArrayOpABILowering::matchAndRewrite(
   cir::IntType sizeTy = cirBuilder.getUIntNTy(ptrWidth);
 
   if (cookieRequired) {
-    cxxABI.readArrayCookie(loc, loweredAddress, dl, cirBuilder, numElements,
-                           deletePtr, cookieSize);
+    cxxABI.readArrayCookie(loc, loweredAddress, cookieElementAlign, cirBuilder,
+                           numElements, deletePtr, cookieSize);
   } else {
     deletePtr = cir::CastOp::create(rewriter, loc, cirBuilder.getVoidPtrTy(),
                                     cir::CastKind::bitcast, loweredAddress);
