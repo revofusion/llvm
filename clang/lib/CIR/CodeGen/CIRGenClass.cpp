@@ -1512,22 +1512,39 @@ Address CIRGenFunction::getAddressOfBaseClass(
 
   assert(!cir::MissingFeatures::sanitizers());
 
-  // Compute the virtual offset.
-  mlir::Value virtualOffset = nullptr;
-  if (vBase) {
-    virtualOffset = cgm.getCXXABI().getVirtualBaseClassOffset(
-        getLoc(loc), *this, value, derived, vBase);
-  }
+  // Apply both offsets. The one of a virtual base is loaded from the vtable of
+  // the object.
+  auto applyOffsets = [&](mlir::Location mlirLoc) {
+    mlir::Value virtualOffset = nullptr;
+    if (vBase)
+      virtualOffset = cgm.getCXXABI().getVirtualBaseClassOffset(
+          mlirLoc, *this, value, derived, vBase);
+    return applyNonVirtualAndVirtualOffset(
+        mlirLoc, *this, value, nonVirtualOffset, virtualOffset, derived, vBase,
+        baseClass, baseValueTy, not nullCheckValue);
+  };
 
-  // Apply both offsets.
-  value = applyNonVirtualAndVirtualOffset(
-      getLoc(loc), *this, value, nonVirtualOffset, virtualOffset, derived,
-      vBase, baseClass, baseValueTy, not nullCheckValue);
+  if (!vBase || !nullCheckValue)
+    // Cast to the destination type.
+    return applyOffsets(getLoc(loc)).withElementType(builder, baseValueTy);
 
-  // Cast to the destination type.
-  value = value.withElementType(builder, baseValueTy);
-
-  return value;
+  // Skip over the offset and the vtable load if the pointer is null.
+  Address adjusted = Address::invalid();
+  auto result = cir::TernaryOp::create(
+      builder, getLoc(loc), builder.createPtrIsNull(value.getPointer()),
+      /*trueBuilder=*/
+      [&](mlir::OpBuilder &b, mlir::Location loc) {
+        mlir::Value null = builder.getNullPtr(value.getType(), loc);
+        cir::YieldOp::create(b, loc, null);
+      },
+      /*falseBuilder=*/
+      [&](mlir::OpBuilder &b, mlir::Location loc) {
+        adjusted = applyOffsets(loc);
+        cir::YieldOp::create(b, loc, adjusted.getPointer());
+      });
+  return Address(result.getResult(), value.getElementType(),
+                 adjusted.getAlignment())
+      .withElementType(builder, baseValueTy);
 }
 
 // TODO(cir): this can be shared with LLVM codegen.

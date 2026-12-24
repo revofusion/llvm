@@ -1019,6 +1019,80 @@ void CIRGenFunction::emitConstructorBody(FunctionArgList &args) {
                  "emitConstructorBody: emit body statement failed.");
 }
 
+static bool fieldHasTrivialDestructorBody(const ASTContext &astContext,
+                                          const FieldDecl *field);
+
+static bool hasTrivialDestructorBody(const ASTContext &astContext,
+                                     const CXXRecordDecl *baseClassDecl,
+                                     const CXXRecordDecl *mostDerivedDecl) {
+  // If the destructor is trivial we don't have to check anything else.
+  if (baseClassDecl->hasTrivialDestructor())
+    return true;
+
+  if (!baseClassDecl->getDestructor()->hasTrivialBody())
+    return false;
+
+  // Check fields.
+  for (const FieldDecl *field : baseClassDecl->fields())
+    if (!fieldHasTrivialDestructorBody(astContext, field))
+      return false;
+
+  // Check non-virtual bases.
+  for (const CXXBaseSpecifier &base : baseClassDecl->bases())
+    if (!base.isVirtual() &&
+        !hasTrivialDestructorBody(
+            astContext, base.getType()->castAsCXXRecordDecl(), mostDerivedDecl))
+      return false;
+
+  // Check virtual bases.
+  if (baseClassDecl == mostDerivedDecl)
+    for (const CXXBaseSpecifier &base : baseClassDecl->vbases())
+      if (!hasTrivialDestructorBody(astContext,
+                                    base.getType()->castAsCXXRecordDecl(),
+                                    mostDerivedDecl))
+        return false;
+
+  return true;
+}
+
+static bool fieldHasTrivialDestructorBody(const ASTContext &astContext,
+                                          const FieldDecl *field) {
+  QualType elementType = astContext.getBaseElementType(field->getType());
+  const auto *classDecl = elementType->getAsCXXRecordDecl();
+  if (!classDecl)
+    return true;
+
+  // The destructor for an implicit anonymous union member is never invoked.
+  if (classDecl->isUnion() && classDecl->isAnonymousStructOrUnion())
+    return true;
+
+  return hasTrivialDestructorBody(astContext, classDecl, classDecl);
+}
+
+/// Whether `dtor` runs nothing that could look at the vtable pointer.
+static bool
+canSkipVTablePointerInitialization(const ASTContext &astContext,
+                                   const CXXDestructorDecl *dtor) {
+  const CXXRecordDecl *classDecl = dtor->getParent();
+  if (!classDecl->isDynamicClass())
+    return true;
+
+  // For a final class, the vtable pointer is known to already point to the
+  // class's vtable.
+  if (classDecl->isEffectivelyFinal())
+    return true;
+
+  if (!dtor->hasTrivialBody())
+    return false;
+
+  // Check the fields.
+  for (const FieldDecl *field : classDecl->fields())
+    if (!fieldHasTrivialDestructorBody(astContext, field))
+      return false;
+
+  return true;
+}
+
 /// Emits the body of the current destructor.
 void CIRGenFunction::emitDestructorBody(FunctionArgList &args) {
   const CXXDestructorDecl *dtor = cast<CXXDestructorDecl>(curGD.getDecl());
@@ -1108,7 +1182,15 @@ void CIRGenFunction::emitDestructorBody(FunctionArgList &args) {
     // Enter the cleanup scopes for fields and non-virtual bases.
     enterDtorCleanups(dtor, Dtor_Base);
 
-    assert(!cir::MissingFeatures::vtableInitialization());
+    // Initialize the vtable pointers before entering the body. A derived class
+    // left its own there.
+    if (!canSkipVTablePointerInitialization(getContext(), dtor)) {
+      if (cgm.getCodeGenOpts().StrictVTablePointers &&
+          cgm.getCodeGenOpts().OptimizationLevel > 0)
+        cgm.errorNYI(dtor->getSourceRange(),
+                     "destructor with strict vtable pointers");
+      initializeVTablePointers(getLoc(dtor->getBeginLoc()), dtor->getParent());
+    }
 
     if (isTryBody) {
       cgm.errorNYI(dtor->getSourceRange(), "function-try-block destructor");
