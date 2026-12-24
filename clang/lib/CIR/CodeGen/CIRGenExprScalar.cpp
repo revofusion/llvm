@@ -2243,10 +2243,11 @@ static mlir::Value emitPointerArithmetic(CIRGenFunction &cgf,
 
   // If this is subtraction, negate the index. Extend it first: the negation of
   // an unsigned or of the smallest signed index doesn't fit in its own width.
-  if (isSubtraction) {
+  // cir.ptr_stride doesn't take a _BitInt or __int128 index either.
+  if (isSubtraction || !cast<cir::IntType>(index.getType()).isFundamental())
     index = cgf.getBuilder().createIntCast(index, cgf.ptrDiffTy);
+  if (isSubtraction)
     index = cgf.getBuilder().createNeg(cgf.getLoc(op.e->getExprLoc()), index);
-  }
 
   assert(!cir::MissingFeatures::sanitizers());
 
