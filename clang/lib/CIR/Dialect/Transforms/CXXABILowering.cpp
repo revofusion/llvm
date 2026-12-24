@@ -325,7 +325,6 @@ public:
       attrs.push_back(
           {na.getName(),
            rewriteAttribute(*typeConverter, op->getContext(), na.getValue())});
-    loweredOpState.addAttributes(attrs);
 
     // Lower all result types
     llvm::SmallVector<mlir::Type> loweredResultTypes;
@@ -345,6 +344,11 @@ public:
 
     // Clone the operation with lowered operand types and result types
     mlir::Operation *loweredOp = rewriter.create(loweredOpState);
+
+    // Properties that aren't attributes, like dtor_may_throw, aren't in the
+    // attribute list. Copy all properties, then replace the attributes.
+    loweredOp->copyProperties(op->getPropertiesStorage());
+    loweredOp->setAttrs(attrs);
 
     rewriter.replaceOp(op, loweredOp);
     return mlir::success();

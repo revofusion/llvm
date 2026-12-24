@@ -1163,15 +1163,13 @@ public:
               .Case<cir::YieldOp, cir::ReturnOp, cir::ResumeFlatOp,
                     cir::ContinueOp, cir::BreakOp, cir::GotoOp>(
                   [](auto) { return false; })
-              // We expect that call operations have not yet been rewritten
-              // as try_call operations. A call can unwind out of the cleanup
-              // scope, but we will be handling that during flattening. The
-              // only case where a try_call could be present inside an
-              // unflattened cleanup region is if the cleanup contained a
-              // nested try-catch region, and that isn't expected as of the
-              // time of this implementation. If it does, this could be
-              // updated to tolerate it.
-              .Case<cir::TryCallOp>([](auto) { return false; })
+              // A cleanup scope nested in the cleanup region, which destroys
+              // the rest of an array when the destructor of an element throws,
+              // is already flattened. Its try_calls and terminate blocks stay
+              // in the region, and its resume op is chained to the scopes that
+              // enclose this one.
+              .Case<cir::TryCallOp, cir::EhTerminateOp, cir::ResumeOp>(
+                  [](auto) { return true; })
               // Likewise, we don't expect to find an EH dispatch operation
               // because we weren't expecting try-catch regions nested in the
               // cleanup region.
@@ -1273,6 +1271,29 @@ public:
     }
 
     return clonedEntry;
+  }
+
+  // Erase the blocks from `entry` up to `end` that `entry` doesn't reach.
+  static void eraseUnreachableBlocks(mlir::Block *entry, mlir::Block *end,
+                                     mlir::PatternRewriter &rewriter) {
+    llvm::SmallPtrSet<mlir::Block *, 16> reachable;
+    llvm::SmallVector<mlir::Block *> worklist{entry};
+    while (!worklist.empty()) {
+      mlir::Block *block = worklist.pop_back_val();
+      if (reachable.insert(block).second)
+        llvm::append_range(worklist, block->getSuccessors());
+    }
+
+    llvm::SmallVector<mlir::Block *> unreachable;
+    for (mlir::Block *block = entry; block != end; block = block->getNextNode())
+      if (!reachable.contains(block))
+        unreachable.push_back(block);
+    for (mlir::Block *block : unreachable)
+      block->dropAllDefinedValueUses();
+    for (mlir::Block *block : unreachable)
+      block->dropAllReferences();
+    for (mlir::Block *block : unreachable)
+      rewriter.eraseBlock(block);
   }
 
   // Flatten a cleanup scope. The body region's exits branch to the cleanup
@@ -1496,9 +1517,12 @@ public:
     // called. Replace such calls and throws with try_call/try_throw
     // operations that unwind to a terminate block containing
     // cir.eh.initiate + cir.eh.terminate.
+    // That also holds for calls that unwind to an already-flattened cleanup
+    // scope nested in the cleanup region: nothing more is destroyed.
     if (ehCleanupEntry) {
       llvm::SmallVector<cir::CallOp> ehCleanupThrowingCalls;
       llvm::SmallVector<cir::ThrowOp> ehCleanupThrows;
+      llvm::SmallVector<cir::TryCallOp> ehCleanupTryCalls;
       for (mlir::Block *block = ehCleanupEntry; block != continueBlock;
            block = block->getNextNode()) {
         block->walk([&](mlir::Operation *op) {
@@ -1507,16 +1531,28 @@ public:
               ehCleanupThrowingCalls.push_back(callOp);
           } else if (auto throwOp = mlir::dyn_cast<cir::ThrowOp>(op)) {
             ehCleanupThrows.push_back(throwOp);
+          } else if (auto tryCallOp = mlir::dyn_cast<cir::TryCallOp>(op)) {
+            auto ehInitiate = mlir::dyn_cast<cir::EhInitiateOp>(
+                tryCallOp.getUnwindDest()->front());
+            if (ehInitiate && ehInitiate.getCleanup())
+              ehCleanupTryCalls.push_back(tryCallOp);
           }
         });
       }
-      if (!ehCleanupThrowingCalls.empty() || !ehCleanupThrows.empty()) {
+      if (!ehCleanupThrowingCalls.empty() || !ehCleanupThrows.empty() ||
+          !ehCleanupTryCalls.empty()) {
         mlir::Block *terminateBlock =
             buildTerminateUnwindBlock(loc, continueBlock, rewriter);
         for (cir::CallOp callOp : ehCleanupThrowingCalls)
           replaceCallWithTryCall(callOp, terminateBlock, loc, rewriter);
         for (cir::ThrowOp throwOp : ehCleanupThrows)
           replaceThrowWithTryThrow(throwOp, terminateBlock, loc, rewriter);
+        for (cir::TryCallOp tryCallOp : ehCleanupTryCalls)
+          rewriter.modifyOpInPlace(tryCallOp, [&] {
+            tryCallOp->setSuccessor(terminateBlock, /*index=*/1);
+          });
+        if (!ehCleanupTryCalls.empty())
+          eraseUnreachableBlocks(ehCleanupEntry, continueBlock, rewriter);
       }
     }
 
@@ -1568,7 +1604,8 @@ public:
     for (auto op : deadNestedOps)
       rewriter.eraseOp(op);
 
-    if (hasNestedOpsToFlatten(cleanupOp.getBodyRegion()))
+    if (hasNestedOpsToFlatten(cleanupOp.getBodyRegion()) ||
+        hasNestedOpsToFlatten(cleanupOp.getCleanupRegion()))
       return mlir::failure();
 
     cir::CleanupKind cleanupKind = cleanupOp.getCleanupKind();
