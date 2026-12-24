@@ -403,25 +403,6 @@ void collectTemplateArgumentRecordOwners(
     collectTemplateArgumentRecordOwners(pointee, owners);
 }
 
-const clang::CXXRecordDecl *stableSpecializationODROwner(
-    const clang::CXXRecordDecl *record,
-    const clang::ClassTemplateSpecializationDecl *specialization) {
-  if (!record || !specialization)
-    return record;
-  // An instantiated specialization's selected partial pattern and completeness
-  // can change during lazy instantiation. Exact TemplateArgs and recursively
-  // owned argument identities already distinguish it. Only source-owned
-  // specialization declarations contribute their parsed ODR fact: explicit
-  // concrete specializations and partial-specialization patterns. Primary
-  // template declarations continue through the record path.
-  if (specialization->getSpecializationKind() !=
-          clang::TSK_ExplicitSpecialization &&
-      !clang::isa<clang::ClassTemplatePartialSpecializationDecl>(
-          specialization))
-    return nullptr;
-  return record->getDefinition();
-}
-
 std::optional<std::string>
 computeCanonicalRecordIdentityImpl(const clang::RecordDecl *decl,
                                    const RecordIdentityCallbacks &callbacks,
@@ -647,9 +628,8 @@ computeCanonicalRecordIdentityImpl(const clang::RecordDecl *decl,
               const clang::RecordDecl *argumentRecord =
                   argumentRecords[ownerIndex];
               // Identity observation must not instantiate a referenced-only
-              // argument specialization: doing so conditionally adds its ODR
-              // suffix and makes the enclosing owner depend on lowering order
-              // rather than the compiler TemplateArgument graph.
+              // argument specialization, and doesn't need to: whether a class
+              // is complete here isn't part of its identity.
               auto argumentOwner = computeCanonicalRecordIdentityImpl(
                   argumentRecord, callbacks, state);
               if (!argumentOwner || argumentOwner->empty()) {
@@ -684,13 +664,6 @@ computeCanonicalRecordIdentityImpl(const clang::RecordDecl *decl,
       }
       if (!identity.empty()) {
         std::ostringstream suffix;
-        const clang::CXXRecordDecl *odrOwner =
-            stableSpecializationODROwner(cxxRecord, concreteSpecialization);
-        if (odrOwner && odrOwner->isCompleteDefinition()) {
-          suffix << "#odr:" << std::hex << std::nouppercase
-                 << std::setfill('0') << std::setw(8)
-                 << odrOwner->getODRHash();
-        }
         suffix << "#args:" << std::hex << std::nouppercase << std::setfill('0')
                << std::setw(8) << argumentHash.CalculateHash();
         identity += suffix.str();

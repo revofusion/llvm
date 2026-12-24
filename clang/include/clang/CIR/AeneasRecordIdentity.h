@@ -125,4 +125,9 @@ formatFieldDeclIdentity(llvm::StringRef ownerIdentity,
 
 } // namespace cir::aeneas
 
+namespace cir {
+/// The name for users outside of this repository.
+namespace record_identity = aeneas;
+} // namespace cir
+
 #endif // LLVM_CLANG_CIR_AENEASRECORDIDENTITY_H
