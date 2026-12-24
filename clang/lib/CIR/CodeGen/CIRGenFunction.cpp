@@ -713,9 +713,11 @@ void CIRGenFunction::startFunction(GlobalDecl gd, QualType returnType,
       else
         ty = vd->getType();
       // The outermost array is adjusted to a pointer (C11 6.7.6.3p7), so its
-      // size may be zero. Record it before the types that are checked.
+      // size may be zero. Record it before the types that are checked, unless
+      // an earlier parameter has done so (typeof).
       if (const auto *vat = getContext().getAsVariableArrayType(ty))
-        if (const Expr *size = vat->getSizeExpr())
+        if (const Expr *size = vat->getSizeExpr();
+            size && !vlaSizeMap.count(size))
           vlaSizeMap[size] =
               builder.createBoolIntToIntCast(emitScalarExpr(size), sizeTy);
       if (ty->isVariablyModifiedType())

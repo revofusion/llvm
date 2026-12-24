@@ -23,6 +23,16 @@ void parameter(unsigned n, int a[n][n + 1][n]) {}
 // CHECK-NOT: cir.assume
 // CHECK: cir.return
 
+// The type of the second array has the same size expression. n is incremented
+// once.
+int again(int n, int (*p)[n++], typeof(*p) a) { return n; }
+// CHECK-LABEL: cir.func{{.*}} @again
+// CHECK: cir.inc
+// CHECK-NOT: cir.inc
+// CHECK: cir.assume {{.*}} {cir.vla_bound}
+// CHECK-NOT: cir.inc
+// CHECK: cir.return
+
 unsigned long boolean(bool n) { return sizeof(int[n]); }
 // CHECK-LABEL: cir.func{{.*}} @boolean
 // CHECK: %[[B:.*]] = cir.load{{.*}} : !cir.ptr<!cir.bool>, !cir.bool
