@@ -37,6 +37,7 @@
 #include "clang/CIR/Dialect/Transforms/CIRTransformUtils.h"
 #include "clang/CIR/MissingFeatures.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/TargetParser/Triple.h"
 
@@ -143,6 +144,7 @@ private:
   mlir::LogicalResult lowerFunc(cir::FuncOp funcOp);
   mlir::LogicalResult
   lowerEhInitiate(cir::EhInitiateOp initiateOp, EhTokenMap &ehTokenMap,
+                  llvm::SmallSetVector<mlir::Operation *, 8> &branches,
                   SmallVectorImpl<mlir::Operation *> &deadOps);
   void lowerDispatch(cir::EhDispatchOp dispatch, mlir::Value exnPtr,
                      mlir::Value typeId,
@@ -331,13 +333,36 @@ mlir::LogicalResult ItaniumEHLowering::lowerFunc(cir::FuncOp funcOp) {
   // only once. Dispatch ops are scheduled for deferred removal so that sibling
   // initiates can still read catch types from a shared dispatch.
   EhTokenMap ehTokenMap;
+  llvm::SmallSetVector<mlir::Operation *, 8> branches;
   SmallVector<mlir::Operation *> deadOps;
   for (cir::EhInitiateOp initiateOp : initiateOps)
-    if (mlir::failed(lowerEhInitiate(initiateOp, ehTokenMap, deadOps)))
+    if (mlir::failed(
+            lowerEhInitiate(initiateOp, ehTokenMap, branches, deadOps)))
       return mlir::failure();
 
+  // Replace the eh_token operands of the branches with the (ptr, u32) pair.
+  // Until here the branches had to pass the token on, so that every initiate
+  // that shares a cleanup with others finds the dispatch behind it.
+  for (mlir::Operation *branch : branches) {
+    auto op = mlir::cast<cir::BrOp>(branch);
+    SmallVector<mlir::Value> newOperands;
+    for (mlir::Value operand : op.getDestOperands()) {
+      auto it = ehTokenMap.find(operand);
+      if (it != ehTokenMap.end()) {
+        newOperands.push_back(it->second.first);
+        newOperands.push_back(it->second.second);
+      } else {
+        newOperands.push_back(operand);
+      }
+    }
+    builder.setInsertionPoint(op);
+    cir::BrOp::create(builder, op.getLoc(), op.getDest(), newOperands);
+    op.erase();
+  }
+
   // Erase operations that were deferred during per-initiate processing
-  // (dispatch ops whose catch types were read by multiple initiates).
+  // (initiate ops, and dispatch ops whose catch types were read by multiple
+  // initiates).
   for (mlir::Operation *op : deadOps)
     op->erase();
 
@@ -398,10 +423,14 @@ mlir::LogicalResult ItaniumEHLowering::lowerFunc(cir::FuncOp funcOp) {
 /// are added to \p deadOps and erased by the caller after all initiates have
 /// been lowered.
 ///
+/// The same holds for branches that pass a token on. They are added to
+/// \p branches.
+///
 /// \p ehTokenMap is shared across all initiates in the function so that block
 /// arguments reachable from multiple sibling initiates are registered once.
 mlir::LogicalResult ItaniumEHLowering::lowerEhInitiate(
     cir::EhInitiateOp initiateOp, EhTokenMap &ehTokenMap,
+    llvm::SmallSetVector<mlir::Operation *, 8> &branches,
     SmallVectorImpl<mlir::Operation *> &deadOps) {
   mlir::Value rootToken = initiateOp.getEhToken();
 
@@ -537,29 +566,13 @@ mlir::LogicalResult ItaniumEHLowering::lowerEhInitiate(
         cir::ResumeFlatOp::create(builder, op.getLoc(), exnPtr, typeId);
         op.erase();
       } else if (auto op = mlir::dyn_cast<cir::BrOp>(user)) {
-        // Replace eh_token operands with the (ptr, u32) pair.
-        SmallVector<mlir::Value> newOperands;
-        bool changed = false;
-        for (mlir::Value operand : op.getDestOperands()) {
-          auto it = ehTokenMap.find(operand);
-          if (it != ehTokenMap.end()) {
-            newOperands.push_back(it->second.first);
-            newOperands.push_back(it->second.second);
-            changed = true;
-          } else {
-            newOperands.push_back(operand);
-          }
-        }
-        if (changed) {
-          builder.setInsertionPoint(op);
-          cir::BrOp::create(builder, op.getLoc(), op.getDest(), newOperands);
-          op.erase();
-        }
+        branches.insert(op);
       }
     }
   }
 
-  initiateOp.erase();
+  // The deferred branches can still use the token.
+  deadOps.push_back(initiateOp);
   return mlir::success();
 }
 
