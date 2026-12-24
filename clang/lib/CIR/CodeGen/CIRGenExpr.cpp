@@ -1563,6 +1563,9 @@ CIRGenFunction::emitArraySubscriptExpr(const clang::ArraySubscriptExpr *e) {
 
     // The element count here is the total number of non-VLA elements.
     mlir::Value numElements = getVLASize(vla).numElts;
+    // The product has the sign of the index, as in emitPointerArithmetic.
+    if (cast<cir::IntType>(idx.getType()).isSigned())
+      numElements = builder.createIntCast(numElements, ptrDiffTy);
     idx = builder.createIntCast(idx, numElements.getType());
 
     // Effectively, the multiply by the VLA size is part of the GEP.

@@ -2264,6 +2264,11 @@ static mlir::Value emitPointerArithmetic(CIRGenFunction &cgf,
           cgf.getContext().getAsVariableArrayType(elementType)) {
     mlir::Value numElements = cgf.getVLASize(vla).numElts;
     mlir::Location loc = cgf.getLoc(op.e->getExprLoc());
+    // The product has the sign of the index: cir.ptr_stride extends its index
+    // by its own signedness, so a negative one must not become unsigned.
+    if (cast<cir::IntType>(index.getType()).isSigned())
+      numElements =
+          cgf.getBuilder().createIntCast(numElements, cgf.ptrDiffTy);
     index = cgf.getBuilder().createCast(cir::CastKind::integral, index,
                                         numElements.getType());
     // GEP indexes are signed, and scaling an index isn't permitted to
