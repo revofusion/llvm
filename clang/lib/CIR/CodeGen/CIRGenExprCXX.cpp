@@ -1058,6 +1058,16 @@ void CIRGenFunction::emitNewArrayInitializer(
   QualType::DestructionKind dtorKind = elementType.isDestructedType();
   CleanupDeactivationScope deactivation(*this);
 
+  // Tell the partial-destruction Cleanup to destroy up to curPtr.
+  auto setEndOfInit = [&](mlir::Location loc) {
+    if (endOfInit.isValid())
+      builder.createStore(
+          loc,
+          builder.createPtrBitcast(curPtr.getPointer(),
+                                   convertTypeForMem(elementType)),
+          endOfInit);
+  };
+
   // Attempt to perform zero-initialization using memset.
   auto tryMemsetInitialization = [&]() -> bool {
     mlir::Location loc = numElements.getLoc();
@@ -1169,14 +1179,17 @@ void CIRGenFunction::emitNewArrayInitializer(
       initListElements *= getContext().getConstantArrayElementCount(cat);
     }
 
-    // Enter a partial-destruction Cleanup if necessary.
+    // Enter a partial-destruction Cleanup if necessary. It steps through the
+    // base elements, also if beginPtr points to a row of them.
     CharUnits elementSize = getContext().getTypeSizeInChars(elementType);
     if (dtorKind) {
       mlir::Location loc = cgm.getLoc(init->getSourceRange());
-      endOfInit = createTempAlloca(beginPtr.getType(), getPointerAlign(), loc,
-                                   "arrayinit.endOfInit");
+      Address firstElement =
+          beginPtr.withElementType(builder, convertTypeForMem(elementType));
+      endOfInit = createTempAlloca(firstElement.getType(), getPointerAlign(),
+                                   loc, "arrayinit.endOfInit");
       pushIrregularPartialArrayCleanup(
-          beginPtr.getPointer(), endOfInit, elementType,
+          firstElement.getPointer(), endOfInit, elementType,
           beginPtr.getAlignment().alignmentOfArrayElement(elementSize),
           getDestroyer(dtorKind), std::nullopt);
     }
@@ -1189,8 +1202,7 @@ void CIRGenFunction::emitNewArrayInitializer(
       // Tell the cleanup that it needs to destroy up to this
       // element.  TODO: some of these stores can be trivially
       // observed to be unnecessary.
-      if (endOfInit.isValid())
-        builder.createStore(loc, curPtr.getPointer(), endOfInit);
+      setEndOfInit(loc);
 
       // FIXME: If the last initializer is an incomplete initializer list for
       // an array, and we have an array filler, we can fold together the two
@@ -1253,9 +1265,7 @@ void CIRGenFunction::emitNewArrayInitializer(
     //
     // FIXME: Share this cleanup with the constructor call emission rather than
     // having it create a cleanup of its own.
-    if (endOfInit.isValid())
-      builder.createStore(getLoc(e->getSourceRange()), curPtr.emitRawPointer(),
-                          endOfInit);
+    setEndOfInit(getLoc(e->getSourceRange()));
 
     mlir::Type initType = convertType(cce->getType());
     // Emit a constructor call loop to initialize the remaining elements.
