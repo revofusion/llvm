@@ -1225,15 +1225,9 @@ LValue CIRGenFunction::emitDeclRefLValue(const DeclRefExpr *e) {
 
     // The initializer of a const record or array writes to the alloca, so the
     // uses that name the variable have to look different.
-    if (cgm.shouldEmitAeneasMetadata() && vd->hasLocalStorage() &&
-        hasAggregateEvaluationKind(vd->getType()) &&
-        getContext().getBaseElementType(vd->getType()).isConstQualified()) {
-      auto named = cir::CastOp::create(
-          builder, getLoc(e->getSourceRange()), addr.getPointer().getType(),
-          cir::CastKind::bitcast, addr.getPointer());
-      named->setAttr(cir::namesConstObjectAttrName, builder.getUnitAttr());
-      lv.setAddress(addr.withPointer(named));
-    }
+    if (vd->hasLocalStorage() && hasAggregateEvaluationKind(vd->getType()))
+      lv.setAddress(
+          getNamedObject(addr, vd->getType(), getLoc(e->getSourceRange())));
 
     // Statics are defined as globals, so they are not include in the function's
     // symbol table.
@@ -1877,6 +1871,18 @@ LValue CIRGenFunction::emitCastLValue(const CastExpr *e) {
   llvm_unreachable("Invalid cast kind");
 }
 
+Address CIRGenFunction::getNamedObject(Address object, QualType ty,
+                                       mlir::Location loc) {
+  if (!cgm.shouldEmitAeneasMetadata() ||
+      !getContext().getBaseElementType(ty).isConstQualified())
+    return object;
+  auto named =
+      cir::CastOp::create(builder, loc, object.getPointer().getType(),
+                          cir::CastKind::bitcast, object.getPointer());
+  named->setAttr(cir::namesConstObjectAttrName, builder.getUnitAttr());
+  return object.withPointer(named);
+}
+
 mlir::Value CIRGenFunction::getObjectToDestroy(mlir::Value object) {
   mlir::Operation *op = object.getDefiningOp();
   if (!op || !op->hasAttr(cir::namesConstObjectAttrName))
@@ -2440,6 +2446,9 @@ LValue CIRGenFunction::emitCompoundLiteralLValue(const CompoundLiteralExpr *e) {
     return {};
   }
 
+  // Only the initializer above writes to the plain address.
+  result.setAddress(
+      getNamedObject(declPtr, e->getType(), getLoc(e->getSourceRange())));
   return result;
 }
 
