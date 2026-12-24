@@ -64,7 +64,7 @@ void callBaseUsingDerived(Derived *derived) {
 // CIR:   %[[DERIVED_ADDR:.*]] = cir.alloca "derived" {{.*}} init : !cir.ptr<!cir.ptr<!rec_Derived>>
 // CIR:   cir.store %[[DERIVED_ARG]], %[[DERIVED_ADDR]]
 // CIR:   %[[DERIVED:.*]] = cir.load{{.*}} %[[DERIVED_ADDR]]
-// CIR:   %[[DERIVED_BASE:.*]] = cir.base_class_addr %[[DERIVED]] : !cir.ptr<!rec_Derived> nonnull [0] -> !cir.ptr<!rec_Base>
+// CIR:   %[[DERIVED_BASE:.*]] = cir.base_class_addr %[[DERIVED]] : !cir.ptr<!rec_Derived> [0] -> !cir.ptr<!rec_Base>
 // CIR-SAME: ast_cast_expr = {cast_kind = "DerivedToBase", is_explicit = false, is_part_of_explicit_cast = false
 // CIR-SAME: result_record_schema = !rec_Base
 // CIR-SAME: result_record_usr = "c:@S@Base"
@@ -93,7 +93,7 @@ Base *returnBaseFromDerived(Derived* derived) {
 // CIR:   %[[BASE_ADDR:.*]] = cir.alloca "__retval" {{.*}} : !cir.ptr<!cir.ptr<!rec_Base>>
 // CIR:   cir.store %[[DERIVED_ARG]], %[[DERIVED_ADDR]]
 // CIR:   %[[DERIVED:.*]] = cir.load{{.*}} %[[DERIVED_ADDR]]
-// CIR:   %[[DERIVED_BASE:.*]] = cir.base_class_addr %[[DERIVED]] : !cir.ptr<!rec_Derived> nonnull [0] -> !cir.ptr<!rec_Base>
+// CIR:   %[[DERIVED_BASE:.*]] = cir.base_class_addr %[[DERIVED]] : !cir.ptr<!rec_Derived> [0] -> !cir.ptr<!rec_Base>
 // CIR-SAME: ast_cast_expr = {cast_kind = "DerivedToBase", is_explicit = false, is_part_of_explicit_cast = false
 // CIR-SAME: result_record_schema = !rec_Base
 // CIR-SAME: result_record_usr = "c:@S@Base"

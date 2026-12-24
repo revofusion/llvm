@@ -1503,7 +1503,8 @@ Address CIRGenFunction::getAddressOfBaseClass(
   if (nonVirtualOffset.isZero() && !vBase) {
     assert(!cir::MissingFeatures::sanitizers());
     Address baseAddr = builder.createBaseClassAddr(
-        getLoc(loc), value, baseValueTy, 0, /*assumeNotNull=*/true);
+        getLoc(loc), value, baseValueTy, 0,
+        /*assumeNotNull=*/!nullCheckValue);
     setBaseIdentityAttrs(*this, baseAddr.getPointer(), derived, baseClass,
                          CharUnits::Zero());
     return baseAddr;
