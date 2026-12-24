@@ -1279,7 +1279,8 @@ struct IrregularPartialArrayDestroy final : EHScopeStack::Cleanup {
                     builder, loc, ptrToElmType, cur, negOne);
                 builder.createStore(loc, prev, iterAddr);
                 Address elemAddr = Address(prev, cirElementType, elementAlign);
-                destroyer(cgf, elemAddr, elementType);
+                // An element can be an array itself.
+                cgf.emitDestroy(elemAddr, elementType, destroyer);
                 builder.createYield(loc);
               });
           if (mlir::DictionaryAttr identity =
