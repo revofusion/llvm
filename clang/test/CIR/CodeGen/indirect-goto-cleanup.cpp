@@ -20,12 +20,18 @@ int destructor(int k) {
   return r;
 }
 // CHECK-LABEL: define{{.*}} @_Z10destructori(
-// CHECK-NOT: call void @_ZN1DD1Ev
-// CHECK: indirectbr
+// CHECK: blockaddress
+// CHECK: load ptr
+// CHECK-NEXT: store ptr %{{.*}}, ptr %[[TARGET:.*]], align 8
+// CHECK-NEXT: br label %[[DISPATCH:.*]]
+// CHECK: store i32 1
 // CHECK: store i32 2
 // CHECK: call void @_ZN1DD1Ev
 // CHECK-NOT: call void @_ZN1DD1Ev
-// CHECK: }
+// CHECK-NOT: switch
+// CHECK: [[DISPATCH]]:
+// CHECK-NEXT: load ptr, ptr %[[TARGET]]
+// CHECK-NEXT: indirectbr
 
 int array(int n) {
   int v[n];
@@ -36,11 +42,14 @@ a:
   return v[0];
 }
 // CHECK-LABEL: define{{.*}} @_Z5arrayi(
-// CHECK-NOT: call void @llvm.stackrestore
-// CHECK: indirectbr
+// CHECK: blockaddress
+// CHECK: load ptr
+// CHECK-NEXT: store ptr %{{.*}}, ptr %[[TARGET:.*]], align 8
+// CHECK-NEXT: br label %[[DISPATCH:.*]]
 // CHECK: call void @llvm.stackrestore
-// CHECK-NOT: call void @llvm.stackrestore
-// CHECK: }
+// CHECK: [[DISPATCH]]:
+// CHECK-NEXT: load ptr, ptr %[[TARGET]]
+// CHECK-NEXT: indirectbr
 
 // No target is in the scope of the array here, so its memory is released.
 int left(int n) {
