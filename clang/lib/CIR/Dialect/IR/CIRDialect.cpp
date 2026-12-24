@@ -955,6 +955,9 @@ OpFoldResult cir::CastOp::fold(FoldAdaptor adaptor) {
       return {};
     }
     case cir::CastKind::bitcast:
+      if ((*this)->hasAttr(cir::namesConstObjectAttrName))
+        return {};
+      return getSrc();
     case cir::CastKind::address_space:
     case cir::CastKind::float_complex:
     case cir::CastKind::int_complex: {

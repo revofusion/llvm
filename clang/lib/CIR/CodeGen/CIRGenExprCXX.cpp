@@ -249,6 +249,8 @@ RValue CIRGenFunction::emitCXXMemberOrOperatorMemberCallExpr(
     assert(ce->arg_begin() == ce->arg_end() &&
            "Destructor shouldn't have explicit parameters");
     assert(returnValue.isNull() && "Destructor shouldn't have return value");
+    thisPtr.setAddress(thisPtr.getAddress().withPointer(
+        getObjectToDestroy(thisPtr.getPointer())));
     if (useVirtualCall) {
       cgm.getCXXABI().emitVirtualDestructorCall(*this, dtor, Dtor_Complete,
                                                 thisPtr.getAddress(),

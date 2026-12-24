@@ -2324,6 +2324,10 @@ public:
 
   LValue emitMemberExpr(const MemberExpr *e);
 
+  /// `object` without the mark of an expression that names a const object
+  /// (cir::namesConstObjectAttrName): a destructor may write to it.
+  static mlir::Value getObjectToDestroy(mlir::Value object);
+
   /// Emit a musttail call for a thunk with a potentially different ABI.
   void emitMustTailThunk(GlobalDecl gd, mlir::Value adjustedThisPtr,
                          cir::FuncOp callee);

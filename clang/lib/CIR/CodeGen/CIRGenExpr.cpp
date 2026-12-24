@@ -1223,6 +1223,18 @@ LValue CIRGenFunction::emitDeclRefLValue(const DeclRefExpr *e) {
                                         vd->getType(), AlignmentSource::Decl)
             : makeAddrLValue(addr, ty, AlignmentSource::Decl);
 
+    // The initializer of a const record or array writes to the alloca, so the
+    // uses that name the variable have to look different.
+    if (cgm.shouldEmitAeneasMetadata() && vd->hasLocalStorage() &&
+        hasAggregateEvaluationKind(vd->getType()) &&
+        getContext().getBaseElementType(vd->getType()).isConstQualified()) {
+      auto named = cir::CastOp::create(
+          builder, getLoc(e->getSourceRange()), addr.getPointer().getType(),
+          cir::CastKind::bitcast, addr.getPointer());
+      named->setAttr(cir::namesConstObjectAttrName, builder.getUnitAttr());
+      lv.setAddress(addr.withPointer(named));
+    }
+
     // Statics are defined as globals, so they are not include in the function's
     // symbol table.
     assert((vd->isStaticLocal() || symbolTable.count(vd)) &&
@@ -1865,6 +1877,16 @@ LValue CIRGenFunction::emitCastLValue(const CastExpr *e) {
   llvm_unreachable("Invalid cast kind");
 }
 
+mlir::Value CIRGenFunction::getObjectToDestroy(mlir::Value object) {
+  mlir::Operation *op = object.getDefiningOp();
+  if (!op || !op->hasAttr(cir::namesConstObjectAttrName))
+    return object;
+  if (auto cast = mlir::dyn_cast<cir::CastOp>(op))
+    return cast.getSrc();
+  op->removeAttr(cir::namesConstObjectAttrName);
+  return object;
+}
+
 static DeclRefExpr *tryToConvertMemberExprToDeclRefExpr(CIRGenFunction &cgf,
                                                         const MemberExpr *me) {
   if (auto *vd = dyn_cast<VarDecl>(me->getMemberDecl())) {
@@ -1907,6 +1929,16 @@ LValue CIRGenFunction::emitMemberExpr(const MemberExpr *e) {
       // nontemporal. If the base lvalue is marked as nontemporal, mark access
       // to children as nontemporal too.
       cgm.errorNYI(e->getSourceRange(), "emitMemberExpr: OpenMP");
+    }
+    // Only an initializer may write a const member, and initializers do not
+    // get here.
+    if (cgm.shouldEmitAeneasMetadata() && lv.isSimple() &&
+        getContext().getBaseElementType(field->getType()).isConstQualified()) {
+      mlir::Value member = lv.getPointer();
+      if (auto cast = member.getDefiningOp<cir::CastOp>())
+        member = cast.getSrc();
+      if (auto op = member.getDefiningOp<cir::GetMemberOp>())
+        op->setAttr(cir::namesConstObjectAttrName, builder.getUnitAttr());
     }
     return lv;
   }

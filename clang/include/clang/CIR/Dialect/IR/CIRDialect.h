@@ -45,6 +45,13 @@ void buildTerminatedBody(mlir::OpBuilder &builder, mlir::Location loc);
 /// Look up the RecordLayoutAttr for a named record in the module's
 /// cir.record_layouts dictionary.  Asserts if the entry is missing.
 RecordLayoutAttr getRecordLayout(mlir::ModuleOp module, mlir::StringAttr name);
+
+/// Aeneas producer metadata on the address of a const object that an
+/// expression names, as opposed to one that is being initialized: on the
+/// cir.get_member of a const member, and on a cir.cast bitcast to the same type
+/// for a const variable. That cast is not folded.
+inline constexpr llvm::StringLiteral namesConstObjectAttrName =
+    "ast_names_const_object";
 } // namespace cir
 
 // TableGen'erated files for MLIR dialects require that a macro be defined when
