@@ -1494,6 +1494,16 @@ void CIRGenFunction::emitArrayDestroy(mlir::Value begin,
     cir::YieldOp::create(b, loc);
   };
 
+  // If a destructor throws, the elements before it still have to be destroyed.
+  auto setDtorMayThrow = [&](cir::ArrayDtor arrayDtor) {
+    if (!getLangOpts().Exceptions)
+      return;
+    arrayDtor.getBody().walk([&](cir::CallOp call) {
+      if (!call.getNothrow())
+        arrayDtor.setDtorMayThrow(true);
+    });
+  };
+
   // For a constant array size, use the static form of ArrayDtor.
   if (auto constantCount = numElements.getDefiningOp<cir::ConstantOp>()) {
     uint64_t size = 0;
@@ -1503,6 +1513,7 @@ void CIRGenFunction::emitArrayDestroy(mlir::Value begin,
     mlir::Value arrayOp = builder.createPtrBitcast(begin, arrayTy);
     cir::ArrayDtor arrayDtor =
         cir::ArrayDtor::create(builder, *currSrcLoc, arrayOp, regionBuilder);
+    setDtorMayThrow(arrayDtor);
     mlir::NamedAttrList cleanupIdentity;
     cleanupIdentity.set("array_extent", builder.getI64IntegerAttr(size));
     arrayDtor->setAttr(
@@ -1513,8 +1524,8 @@ void CIRGenFunction::emitArrayDestroy(mlir::Value begin,
 
   // For a dynamic array size (VLA), use the dynamic form of ArrayDtor.
   mlir::Value elemBegin = builder.createPtrBitcast(begin, cirElementType);
-  cir::ArrayDtor::create(builder, *currSrcLoc, elemBegin, numElements,
-                         regionBuilder);
+  setDtorMayThrow(cir::ArrayDtor::create(builder, *currSrcLoc, elemBegin,
+                                         numElements, regionBuilder));
 }
 
 /// Immediately perform the destruction of the given object.
