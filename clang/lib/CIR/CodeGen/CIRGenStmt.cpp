@@ -848,8 +848,6 @@ CIRGenFunction::emitIndirectGotoStmt(const IndirectGotoStmt &s) {
 
 mlir::LogicalResult
 CIRGenFunction::emitContinueStmt(const clang::ContinueStmt &s) {
-  if (curLexScope)
-    curLexScope->forceCleanup();
   builder.createContinue(getLoc(s.getKwLoc()));
 
   // Insert the new block to continue codegen after the continue statement.
