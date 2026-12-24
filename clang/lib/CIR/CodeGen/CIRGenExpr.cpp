@@ -2314,7 +2314,16 @@ LValue CIRGenFunction::emitMaterializeTemporaryExpr(
       emitAnyExprToMem(e, object, Qualifiers(), /*isInitializer=*/true);
     }
   } else {
+    // A temporary without a destructor ends with its full-expression, which
+    // nothing else in CIR marks.
     assert(!cir::MissingFeatures::emitLifetimeMarkers());
+    if (cgm.shouldEmitAeneasMetadata() &&
+        m->getStorageDuration() == SD_FullExpression &&
+        e->getType().isDestructedType() == QualType::DK_none) {
+      cir::AllocaOp alloca = object.getUnderlyingAllocaOp();
+      cir::LifetimeStartOp::create(builder, alloca.getLoc(), alloca);
+      fullExprTemporaries.push_back(object);
+    }
     emitAnyExprToMem(e, object, Qualifiers(), /*isInitializer=*/true);
   }
   pushTemporaryCleanup(*this, m, e, object);

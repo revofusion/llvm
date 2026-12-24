@@ -1161,7 +1161,8 @@ void CIRGenFunction::initFullExprCleanupWithFlag(Address activeFlag) {
 CIRGenFunction::FullExprCleanupScope::FullExprCleanupScope(CIRGenFunction &cgf,
                                                            const Expr *subExpr)
     : cgf(cgf), cleanups(cgf), scope(nullptr),
-      deferredCleanupStackSize(cgf.deferredConditionalCleanupStack.size()) {
+      deferredCleanupStackSize(cgf.deferredConditionalCleanupStack.size()),
+      fullExprTemporariesSize(cgf.fullExprTemporaries.size()) {
 
   assert(subExpr && "ExprWithCleanups always has a sub-expression");
   ConditionalEvaluationFinder finder;
@@ -1228,6 +1229,15 @@ static void hoistAllocaOutOfCleanupScope(CIRGenFunction &cgf, Address addr,
   }
 }
 
+/// End the temporaries without a destructor of this full-expression.
+void CIRGenFunction::FullExprCleanupScope::endTemporaries() {
+  while (cgf.fullExprTemporaries.size() > fullExprTemporariesSize) {
+    cir::AllocaOp alloca =
+        cgf.fullExprTemporaries.pop_back_val().getUnderlyingAllocaOp();
+    cir::LifetimeEndOp::create(cgf.builder, alloca.getLoc(), alloca);
+  }
+}
+
 void CIRGenFunction::FullExprCleanupScope::exit(
     ArrayRef<mlir::Value *> valuesToReload) {
   assert(!exited && "FullExprCleanupScope::exit called twice");
@@ -1240,6 +1250,7 @@ void CIRGenFunction::FullExprCleanupScope::exit(
   if (!scope) {
     cgf.deferredConditionalCleanupStack.truncate(oldSize);
     cleanups.forceCleanup(valuesToReload);
+    endTemporaries();
     return;
   }
 
@@ -1283,6 +1294,9 @@ void CIRGenFunction::FullExprCleanupScope::exit(
       hoistAllocaOutOfCleanupScope(cgf, entry.addr, scope);
     }
   }
+  for (Address temporary :
+       llvm::drop_begin(cgf.fullExprTemporaries, fullExprTemporariesSize))
+    hoistAllocaOutOfCleanupScope(cgf, temporary, scope);
 
   // Emit any deferred cleanups.
   {
@@ -1324,6 +1338,7 @@ void CIRGenFunction::FullExprCleanupScope::exit(
         }
       }
     }
+    endTemporaries();
     cgf.builder.createYield(scope.getLoc());
   }
 

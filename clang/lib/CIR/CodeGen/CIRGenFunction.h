@@ -120,6 +120,11 @@ public:
   llvm::SmallVector<PendingCleanupEntry> lifetimeExtendedCleanupStack;
 
   llvm::SmallVector<PendingCleanupEntry> deferredConditionalCleanupStack;
+
+  /// Temporaries without a destructor that the enclosing full-expression has
+  /// to end. Only filled for the Aeneas frontend.
+  llvm::SmallVector<Address> fullExprTemporaries;
+
   /// Allocation-success branches emitted by CXXNewExpr. Cleanup identities
   /// discovered after EH cleanup emission may only be attached to these exact
   /// operations; a generic cir.if has no source-level new-expression fact.
@@ -1425,7 +1430,10 @@ public:
     RunCleanupsScope cleanups;
     cir::CleanupScopeOp scope;
     size_t deferredCleanupStackSize;
+    size_t fullExprTemporariesSize;
     bool exited = false;
+
+    void endTemporaries();
 
   public:
     FullExprCleanupScope(CIRGenFunction &cgf, const Expr *subExpr);
