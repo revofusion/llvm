@@ -66,11 +66,20 @@ void CIRGenerator::Initialize(ASTContext &astContext) {
       llvm::DataLayout(astContext.getTargetInfo().getDataLayoutString());
   setMLIRDataLayout(mod, layout);
   cgm->initializeDataLayout();
+  cgm->sema = sema;
 }
 
-void CIRGenerator::InitializeSema(Sema &sema) { this->sema = &sema; }
+void CIRGenerator::InitializeSema(Sema &sema) {
+  this->sema = &sema;
+  if (cgm)
+    cgm->sema = &sema;
+}
 
-void CIRGenerator::ForgetSema() { sema = nullptr; }
+void CIRGenerator::ForgetSema() {
+  sema = nullptr;
+  if (cgm)
+    cgm->sema = nullptr;
+}
 
 namespace {
 

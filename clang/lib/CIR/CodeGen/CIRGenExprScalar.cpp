@@ -18,6 +18,7 @@
 #include "clang/AST/StmtVisitor.h"
 #include "clang/CIR/Dialect/IR/CIRTypes.h"
 #include "clang/CIR/MissingFeatures.h"
+#include "clang/Sema/Unsequenced.h"
 
 #include "mlir/Dialect/Ptr/IR/MemorySpaceInterfaces.h"
 #include "mlir/IR/Location.h"
@@ -2006,6 +2007,15 @@ mlir::Value CIRGenFunction::emitScalarExpr(const Expr *e,
   assert(e && hasScalarEvaluationKind(e->getType()) &&
          "Invalid scalar expression to emit");
 
+  if (cgm.sema && !e->isInstantiationDependent() &&
+      e->HasSideEffects(getContext())) {
+    forEachUnsequencedAccess(*cgm.sema, e, [&](const Expr *mod, const Expr *) {
+      auto loc = getLoc(mod->getExprLoc());
+      cir::AssumeOp::create(builder, loc, builder.getFalse(loc),
+                            cir::AssumeBundleKind::None, mlir::ValueRange{})
+          ->setAttr("cir.unsequenced", builder.getUnitAttr());
+    });
+  }
   return ScalarExprEmitter(*this, builder, ignoreResultAssign)
       .Visit(const_cast<Expr *>(e));
 }

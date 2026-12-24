@@ -62,6 +62,7 @@
 #include "clang/Sema/Scope.h"
 #include "clang/Sema/ScopeInfo.h"
 #include "clang/Sema/Sema.h"
+#include "clang/Sema/Unsequenced.h"
 #include "clang/Sema/SemaAMDGPU.h"
 #include "clang/Sema/SemaARM.h"
 #include "clang/Sema/SemaBPF.h"
@@ -14538,6 +14539,7 @@ class SequenceChecker : public ConstEvaluatedExprVisitor<SequenceChecker> {
   using UsageInfoMap = llvm::SmallDenseMap<Object, UsageInfo, 16>;
 
   Sema &SemaRef;
+  llvm::function_ref<void(const Expr *, const Expr *)> Report;
 
   /// Sequenced regions within the expression.
   SequenceTree Tree;
@@ -14676,6 +14678,11 @@ class SequenceChecker : public ConstEvaluatedExprVisitor<SequenceChecker> {
     if (OtherKind == UK_Use)
       std::swap(Mod, ModOrUse);
 
+    if (Report) {
+      Report(Mod, ModOrUse);
+      UI.Diagnosed = true;
+      return;
+    }
     SemaRef.DiagRuntimeBehavior(
         Mod->getExprLoc(), {Mod, ModOrUse},
         SemaRef.PDiag(IsModMod ? diag::warn_unsequenced_mod_mod
@@ -14739,8 +14746,10 @@ class SequenceChecker : public ConstEvaluatedExprVisitor<SequenceChecker> {
 
 public:
   SequenceChecker(Sema &S, const Expr *E,
-                  SmallVectorImpl<const Expr *> &WorkList)
-      : Base(S.Context), SemaRef(S), Region(Tree.root()), WorkList(WorkList) {
+                  SmallVectorImpl<const Expr *> &WorkList,
+                  llvm::function_ref<void(const Expr *, const Expr *)> Report = {})
+      : Base(S.Context), SemaRef(S), Report(Report), Region(Tree.root()),
+        WorkList(WorkList) {
     Visit(E);
     // Silence a -Wunused-private-field since WorkList is now unused.
     // TODO: Evaluate if it can be used, and if not remove it.
@@ -14950,6 +14959,8 @@ public:
   }
 
   void VisitBinLOr(const BinaryOperator *BO) {
+    if (Report)
+      return Visit(BO->getLHS());
     // C++11 [expr.log.or]p2:
     //  If the second expression is evaluated, every value computation and
     //  side effect associated with the first expression is sequenced before
@@ -14983,6 +14994,8 @@ public:
   }
 
   void VisitBinLAnd(const BinaryOperator *BO) {
+    if (Report)
+      return Visit(BO->getLHS());
     // C++11 [expr.log.and]p2:
     //  If the second expression is evaluated, every value computation and
     //  side effect associated with the first expression is sequenced before
@@ -15015,6 +15028,8 @@ public:
   }
 
   void VisitAbstractConditionalOperator(const AbstractConditionalOperator *CO) {
+    if (Report)
+      return Visit(CO->getCond());
     // C++11 [expr.cond]p1:
     //  [...] Every value computation and side effect associated with the first
     //  expression is sequenced before every value computation and side effect
@@ -15108,10 +15123,15 @@ public:
         Visit(CE->getCallee());
       }
 
-      // Then visit the argument expressions.
+      // The warning intentionally diagnoses some pre-C++17 portability
+      // problems. They aren't UB when parameter initializations are
+      // indeterminately sequenced ([expr.call]).
       Region = OtherRegion;
-      for (const Expr *Argument : CE->arguments())
-        Visit(Argument);
+      if (Report && SemaRef.getLangOpts().CPlusPlus17)
+        SequenceExpressionsInOrder({CE->getArgs(), CE->getNumArgs()});
+      else
+        for (const Expr *Argument : CE->arguments())
+          Visit(Argument);
 
       Region = OldRegion;
       if (SemaRef.getLangOpts().CPlusPlus17) {
@@ -15249,7 +15269,8 @@ public:
     // This is a call, so all subexpressions are sequenced before the result.
     SequencedSubexpression Sequenced(*this);
 
-    if (!CCE->isListInitialization())
+    if (!CCE->isListInitialization() &&
+        !(Report && SemaRef.getLangOpts().CPlusPlus17))
       return VisitExpr(CCE);
 
     // In C++11, list initializations are sequenced.
@@ -15258,7 +15279,7 @@ public:
   }
 
   void VisitInitListExpr(const InitListExpr *ILE) {
-    if (!SemaRef.getLangOpts().CPlusPlus11)
+    if (!SemaRef.getLangOpts().CPlusPlus11 && !Report)
       return VisitExpr(ILE);
 
     // In C++11, list initializations are sequenced.
@@ -15293,6 +15314,13 @@ private:
 SequenceChecker::UsageInfo::UsageInfo() = default;
 
 } // namespace
+
+void clang::forEachUnsequencedAccess(
+    Sema &S, const Expr *E,
+    llvm::function_ref<void(const Expr *, const Expr *)> Report) {
+  SmallVector<const Expr *, 8> WorkList;
+  SequenceChecker(S, E, WorkList, Report);
+}
 
 void Sema::CheckUnsequencedOperations(const Expr *E) {
   SmallVector<const Expr *, 8> WorkList;

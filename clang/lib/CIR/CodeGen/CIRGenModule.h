@@ -48,6 +48,7 @@
 
 namespace clang {
 class ASTContext;
+class Sema;
 class CodeGenOptions;
 class Decl;
 class GlobalDecl;
@@ -114,6 +115,8 @@ public:
                clang::DiagnosticsEngine &diags);
 
   ~CIRGenModule();
+
+  clang::Sema *sema = nullptr;
 
 private:
   mutable std::unique_ptr<TargetCIRGenInfo> theTargetCIRGenInfo;
