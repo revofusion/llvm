@@ -204,6 +204,9 @@ struct LoweringPreparePass
   /// Get or create __cxa_guard_release function.
   cir::FuncOp getGuardReleaseFn(cir::PointerType guardPtrTy);
 
+  /// Get or create __cxa_guard_abort function.
+  cir::FuncOp getGuardAbortFn(cir::PointerType guardPtrTy);
+
   /// Get or create the __init_tls function.
   cir::FuncOp getTlsInitFn();
 
@@ -486,15 +489,27 @@ struct LoweringPreparePass
       mlir::OpBuilder::InsertionGuard insertGuard(builder);
       builder.setInsertionPointToStart(&ifOp.getThenRegion().front());
 
-      // Call __cxa_guard_abort along the exceptional edge.
-      // OG: CGF.EHStack.pushCleanup<CallGuardAbort>(EHCleanup, guard);
-      assert(!cir::MissingFeatures::guardAbortOnException());
-
-      emitBody();
-
-      // Pop the guard-abort cleanup if we pushed one.
-      // OG: CGF.PopCleanupBlock();
-      assert(!cir::MissingFeatures::guardAbortOnException());
+      // Call __cxa_guard_abort along the exceptional edge, so that the next
+      // call retries the initialization.
+      if (astCtx->getLangOpts().Exceptions) {
+        cir::CleanupScopeOp::create(
+            builder, loc, cir::CleanupKind::EH,
+            /*bodyBuilder=*/
+            [&](mlir::OpBuilder &, mlir::Location) {
+              emitBody();
+              builder.createYield(loc);
+            },
+            /*cleanupBuilder=*/
+            [&](mlir::OpBuilder &, mlir::Location) {
+              builder
+                  .createCallOp(loc, getGuardAbortFn(guardPtrTy),
+                                mlir::ValueRange{guardPtr})
+                  .setNothrow(true);
+              builder.createYield(loc);
+            });
+      } else {
+        emitBody();
+      }
 
       // Call __cxa_guard_release. This cannot throw.
       builder.createCallOp(loc, getGuardReleaseFn(guardPtrTy),
@@ -1395,6 +1410,18 @@ LoweringPreparePass::getGuardReleaseFn(cir::PointerType guardPtrTy) {
   cir::VoidType voidTy = cir::VoidType::get(&getContext());
   auto fnType = cir::FuncType::get({guardPtrTy}, voidTy);
   return buildRuntimeFunction(builder, "__cxa_guard_release", loc, fnType);
+}
+
+cir::FuncOp
+LoweringPreparePass::getGuardAbortFn(cir::PointerType guardPtrTy) {
+  // void __cxa_guard_abort(__guard *guard_object);
+  CIRBaseBuilderTy builder(getContext());
+  mlir::OpBuilder::InsertionGuard ipGuard{builder};
+  builder.setInsertionPointToStart(mlirModule.getBody());
+  mlir::Location loc = mlirModule.getLoc();
+  cir::VoidType voidTy = cir::VoidType::get(&getContext());
+  auto fnType = cir::FuncType::get({guardPtrTy}, voidTy);
+  return buildRuntimeFunction(builder, "__cxa_guard_abort", loc, fnType);
 }
 
 cir::FuncOp LoweringPreparePass::getTlsInitFn() {
