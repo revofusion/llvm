@@ -2241,9 +2241,12 @@ static mlir::Value emitPointerArithmetic(CIRGenFunction &cgf,
   // Differently from LLVM codegen, ABI bits for index sizes is handled during
   // LLVM lowering.
 
-  // If this is subtraction, negate the index.
-  if (isSubtraction)
+  // If this is subtraction, negate the index. Extend it first: the negation of
+  // an unsigned or of the smallest signed index doesn't fit in its own width.
+  if (isSubtraction) {
+    index = cgf.getBuilder().createIntCast(index, cgf.ptrDiffTy);
     index = cgf.getBuilder().createNeg(cgf.getLoc(op.e->getExprLoc()), index);
+  }
 
   assert(!cir::MissingFeatures::sanitizers());
 
