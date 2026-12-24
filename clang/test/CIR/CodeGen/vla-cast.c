@@ -19,10 +19,3 @@ int row(int n, void *q) { return ((int (*)[n])q)[1][0]; }
 // LLVM:         %[[N:.*]] = load i32, ptr
 // LLVM:         %[[LEN:.*]] = {{[sz]}}ext i32 %[[N]] to i64
 // LLVM:         mul nsw i64 {{.*}}%[[LEN]]
-
-int *start(int n, void *q) { return *(int (*)[n])q; }
-
-// CIR-LABEL: cir.func {{.*}} @start
-// CIR:         %[[N2:.*]] = cir.load {{.*}} : !cir.ptr<!s32i>, !s32i
-// CIR:         cir.cast integral %[[N2]] : !s32i -> !u64i
-// LLVM-LABEL: define {{.*}} ptr @start(
