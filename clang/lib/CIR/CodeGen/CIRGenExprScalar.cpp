@@ -2003,6 +2003,18 @@ CIRGenFunction::emitCompoundAssignmentLValue(const CompoundAssignOperator *e) {
   llvm_unreachable("Unhandled compound assignment operator");
 }
 
+// A comma sequences its entire left operand before the right operand. A call
+// (even one not marked noreturn) or throw there may prevent the latter from
+// running. This matters only when the check would cross that comma.
+static bool mayLeaveExpression(const Stmt *s) {
+  if (isa<CallExpr, CXXConstructExpr, CXXThrowExpr, CXXNewExpr, CXXDeleteExpr>(s))
+    return true;
+  for (const Stmt *child : s->children())
+    if (child && mayLeaveExpression(child))
+      return true;
+  return false;
+}
+
 // Cache a region's sites once. The checker deliberately skips conditional
 // operands: start new regions for them only when they are actually emitted.
 // The nearest common ancestor of a pair is where both accesses belong, not
@@ -2038,7 +2050,19 @@ void CIRGenFunction::emitUnsequencedCheck(const Expr *e) {
         for (auto *p = use; p; p = parent.lookup(p)) {
           if (!ancestors.contains(p))
             continue;
-          unsequencedSites[p] = mod;
+          auto canReachSite = [&](const Expr *access) {
+            while (access != p) {
+              const Expr *up = parent.lookup(access);
+              const auto *bo = dyn_cast<BinaryOperator>(up);
+              if (bo && bo->getOpcode() == BO_Comma && bo->getRHS() == access &&
+                  mayLeaveExpression(bo->getLHS()))
+                return false;
+              access = up;
+            }
+            return true;
+          };
+          if (canReachSite(mod) && canReachSite(use))
+            unsequencedSites[p] = mod;
           break;
         }
       });

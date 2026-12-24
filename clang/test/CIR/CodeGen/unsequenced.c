@@ -70,6 +70,37 @@ int quit(int i) { return (exit(0), i = i++); }
 // CHECK-NOT: cir.unsequenced
 int maybe_quit(int i) { return (f(), i++ + i++); }
 
+// One access is reachable only after a call returns. Do not assert a
+// conflict at the outer operation, before the call.
+// CHECK-LABEL: @quit_before_increment(
+// CHECK-NOT: cir.unsequenced
+int quit_before_increment(int i) { return (exit(0), i++) + i++; }
+
+// CHECK-LABEL: @quit_before_assignment(
+// CHECK-NOT: cir.unsequenced
+int quit_before_assignment(int i) { i = (exit(0), i++); return i; }
+
+// CHECK-LABEL: @call_before_increment(
+// CHECK-NOT: cir.unsequenced
+int call_before_increment(int i) { return (f(), i++) + i++; }
+
+// CHECK-LABEL: @call_on_right(
+// CHECK-NOT: cir.unsequenced
+int call_on_right(int i) { return i++ + ((void)f(), i++); }
+
+// CHECK-LABEL: @statement_expression(
+// CHECK-NOT: cir.unsequenced
+int statement_expression(int i) { return ({ f(); i++; }) + i++; }
+
+// CHECK-LABEL: @plain_comma(
+// CHECK: cir.unsequenced
+int plain_comma(int i) { return (0, i++) + i++; }
+
+// An argument is evaluated before the call can exit.
+// CHECK-LABEL: @before_call(
+// CHECK: cir.unsequenced
+int before_call(int i) { return add(i++, 0) + i++; }
+
 // CHECK-LABEL: @subscripts(
 // C: cir.unsequenced
 // CHECK-NOT: cir.unsequenced
@@ -90,6 +121,9 @@ void initializer(struct S *s, int i) { *s = (struct S){i++, i++}; }
 // CXX: cir.call {{.*}}@f
 // CXX: cir.unsequenced
 int shift(int i) { return f() << (i++ + i++); }
+// CXX-LABEL: @throw_before_increment(
+// CXX-NOT: cir.unsequenced
+int throw_before_increment(int i) { return (throw 1, i++) + i++; }
 // CXX-LABEL: @throws(
 // CXX-NOT: cir.unsequenced
 // CXX: cir.throw
