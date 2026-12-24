@@ -853,12 +853,28 @@ public:
   // therefore stays within the region. If no match is found, the goto either
   // exits the region or its target is unknown; in either case the caller must
   // treat it as exiting the region.
+  //
+  // An indirect goto is a cir.goto to the one block with the cir.indirect_br of
+  // the function. That block is never in the region, so the targets of the
+  // branch count instead. Sema rejects an indirect goto that could leave the
+  // scope of an object with a destructor. It can leave the scope of a variable
+  // length array for one target and stay in it for another one. No cleanup runs
+  // then, as in classic codegen.
   static bool gotoTargetsLabelInRegion(cir::GotoOp gotoOp,
                                        mlir::Region &region) {
-    llvm::StringRef targetLabel = gotoOp.getLabel();
+    llvm::SmallVector<llvm::StringRef> targets{gotoOp.getLabel()};
+    if (gotoOp.getLabel() == ".cir.indirect_goto")
+      gotoOp->getParentOfType<cir::FuncOp>().walk([&](cir::IndirectBrOp br) {
+        // The successors of the branch are blocks of the function body. Labels
+        // in other regions are still only names.
+        if (auto names = br->getAttrOfType<mlir::ArrayAttr>(
+                "cir.deferred_indirect_br_labels"))
+          for (auto name : names.getAsRange<mlir::StringAttr>())
+            targets.push_back(name.getValue());
+      });
     return region
         .walk([&](cir::LabelOp labelOp) {
-          if (labelOp.getLabel() == targetLabel)
+          if (llvm::is_contained(targets, labelOp.getLabel()))
             return mlir::WalkResult::interrupt();
           return mlir::WalkResult::advance();
         })
