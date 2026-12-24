@@ -1826,7 +1826,8 @@ public:
       const Expr *memOrder, bool isStore, bool isLoad, bool isFence,
       llvm::function_ref<void(cir::MemOrder)> emitAtomicOp);
 
-  mlir::LogicalResult emitAttributedStmt(const AttributedStmt &s);
+  mlir::LogicalResult emitAttributedStmt(const AttributedStmt &s,
+                                         bool useCurrentScope);
 
   AutoVarEmission emitAutoVarAlloca(const clang::VarDecl &d,
                                     mlir::OpBuilder::InsertPoint ip = {});
@@ -2264,7 +2265,8 @@ public:
   LValue emitPointerToDataMemberBinaryExpr(const BinaryOperator *e);
 
   mlir::LogicalResult emitLabel(const clang::LabelDecl &d);
-  mlir::LogicalResult emitLabelStmt(const clang::LabelStmt &s);
+  mlir::LogicalResult emitLabelStmt(const clang::LabelStmt &s,
+                                    bool useCurrentScope);
 
   void emitLambdaDelegatingInvokeBody(const CXXMethodDecl *md);
   void emitLambdaStaticInvokeBody(const CXXMethodDecl *md);

@@ -88,7 +88,8 @@ mlir::LogicalResult CIRGenFunction::emitCompoundStmtWithoutScope(
 }
 
 mlir::LogicalResult
-CIRGenFunction::emitAttributedStmt(const AttributedStmt &s) {
+CIRGenFunction::emitAttributedStmt(const AttributedStmt &s,
+                                   bool useCurrentScope) {
   bool alwaysInline = false;
   const CallExpr *mustTail = nullptr;
 
@@ -127,7 +128,7 @@ CIRGenFunction::emitAttributedStmt(const AttributedStmt &s) {
   llvm::SaveAndRestore saveAlwaysInline(inAlwaysInlineAttributedStmt,
                                         alwaysInline);
   llvm::SaveAndRestore saveMustTail(mustTailCall, mustTail);
-  return emitStmt(s.getSubStmt(), /*useCurrentScope=*/true, s.getAttrs());
+  return emitStmt(s.getSubStmt(), useCurrentScope, s.getAttrs());
 }
 
 mlir::LogicalResult CIRGenFunction::emitCompoundStmt(const CompoundStmt &s,
@@ -532,7 +533,7 @@ mlir::LogicalResult CIRGenFunction::emitSimpleStmt(const Stmt *s,
     break;
 
   case Stmt::LabelStmtClass:
-    return emitLabelStmt(cast<LabelStmt>(*s));
+    return emitLabelStmt(cast<LabelStmt>(*s), useCurrentScope);
   case Stmt::CaseStmtClass:
   case Stmt::DefaultStmtClass:
     // If we reached here, we must not handling a switch case in the top level.
@@ -545,13 +546,14 @@ mlir::LogicalResult CIRGenFunction::emitSimpleStmt(const Stmt *s,
   case Stmt::ReturnStmtClass:
     return emitReturnStmt(cast<ReturnStmt>(*s));
   case Stmt::AttributedStmtClass:
-    return emitAttributedStmt(cast<AttributedStmt>(*s));
+    return emitAttributedStmt(cast<AttributedStmt>(*s), useCurrentScope);
   }
 
   return mlir::success();
 }
 
-mlir::LogicalResult CIRGenFunction::emitLabelStmt(const clang::LabelStmt &s) {
+mlir::LogicalResult CIRGenFunction::emitLabelStmt(const clang::LabelStmt &s,
+                                                  bool useCurrentScope) {
 
   if (emitLabel(*s.getDecl()).failed())
     return mlir::failure();
@@ -559,7 +561,9 @@ mlir::LogicalResult CIRGenFunction::emitLabelStmt(const clang::LabelStmt &s) {
   if (getContext().getLangOpts().EHAsynch && s.isSideEntry())
     getCIRGenModule().errorNYI(s.getSourceRange(), "IsEHa: not implemented.");
 
-  return emitStmt(s.getSubStmt(), /*useCurrentScope*/ true);
+  // A labeled compound statement is a block of its own: its variables end with
+  // it unless the caller already opened a scope for this statement.
+  return emitStmt(s.getSubStmt(), useCurrentScope);
 }
 
 // Add a terminating yield on a body region if no other terminators are used.
@@ -926,7 +930,7 @@ CIRGenFunction::emitCaseDefaultCascade(const T *stmt, mlir::Type condType,
       subStmtKind = SubStmtKind::Case;
       builder.createYield(loc);
     } else {
-      result = emitStmt(sub, /*useCurrentScope=*/!isa<CompoundStmt>(sub));
+      result = emitStmt(sub, /*useCurrentScope=*/false);
     }
 
     insertPoint = builder.saveInsertionPoint();
@@ -1321,8 +1325,7 @@ mlir::LogicalResult CIRGenFunction::emitSwitchBody(const Stmt *s) {
       while (!body.empty() && !isa<SwitchCase>(body.front())) {
 
         auto *c = body.front();
-        if (mlir::failed(
-                emitStmt(c, /*useCurrentScope=*/!isa<CompoundStmt>(c))))
+        if (mlir::failed(emitStmt(c, /*useCurrentScope=*/false)))
           return mlir::failure();
 
         body = body.drop_front();
@@ -1351,7 +1354,7 @@ mlir::LogicalResult CIRGenFunction::emitSwitchBody(const Stmt *s) {
     }
 
     // Otherwise, just build the statements in the nearest case region.
-    if (mlir::failed(emitStmt(c, /*useCurrentScope=*/!isa<CompoundStmt>(c))))
+    if (mlir::failed(emitStmt(c, /*useCurrentScope=*/false)))
       return mlir::failure();
   }
 
