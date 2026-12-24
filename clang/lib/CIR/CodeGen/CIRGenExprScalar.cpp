@@ -2003,14 +2003,42 @@ CIRGenFunction::emitCompoundAssignmentLValue(const CompoundAssignOperator *e) {
   llvm_unreachable("Unhandled compound assignment operator");
 }
 
-// A comma sequences its entire left operand before the right operand. A call
-// (even one not marked noreturn) or throw there may prevent the latter from
-// running. This matters only when the check would cross that comma.
+// Calls need not return. A statement expression can also transfer control
+// directly, and a coroutine need never resume.
 static bool mayLeaveExpression(const Stmt *s) {
-  if (isa<CallExpr, CXXConstructExpr, CXXThrowExpr, CXXNewExpr, CXXDeleteExpr>(s))
+  if (isa<CallExpr, CXXConstructExpr, CXXThrowExpr, CXXNewExpr, CXXDeleteExpr,
+          StmtExpr, CoawaitExpr, CoyieldExpr>(s))
     return true;
   for (const Stmt *child : s->children())
     if (child && mayLeaveExpression(child))
+      return true;
+  return false;
+}
+
+// Do not move a check across an operand which must run first and may
+// prevent an access. Logical and conditional arms have their own regions.
+static bool maySkipOperand(const Expr *up, const Expr *child, bool cxx) {
+  if (const auto *bo = dyn_cast<BinaryOperator>(up)) {
+    if (bo->getOpcode() == BO_Comma ||
+        (cxx && (bo->isShiftOp() || bo->isPtrMemOp())))
+      return child == bo->getRHS() && mayLeaveExpression(bo->getLHS());
+    return cxx && bo->isAssignmentOp() && child == bo->getLHS() &&
+           mayLeaveExpression(bo->getRHS());
+  }
+  if (!cxx)
+    return false;
+  // The callee precedes the arguments, but ordinary arguments can run
+  // in either order. Overloaded operators follow operator syntax instead.
+  if (const auto *call = dyn_cast<CallExpr>(up);
+      call && !isa<CXXOperatorCallExpr>(up))
+    return child != call->getCallee() && mayLeaveExpression(call->getCallee());
+  if (const auto *ctor = dyn_cast<CXXConstructExpr>(up);
+      ctor && !ctor->isListInitialization())
+    return false;
+  // Be conservative for other C++ forms, including subscripts, overloaded
+  // operators and braced initializers.
+  for (const Stmt *s : up->children())
+    if (s && s != child && mayLeaveExpression(s))
       return true;
   return false;
 }
@@ -2053,9 +2081,7 @@ void CIRGenFunction::emitUnsequencedCheck(const Expr *e) {
           auto canReachSite = [&](const Expr *access) {
             while (access != p) {
               const Expr *up = parent.lookup(access);
-              const auto *bo = dyn_cast<BinaryOperator>(up);
-              if (bo && bo->getOpcode() == BO_Comma && bo->getRHS() == access &&
-                  mayLeaveExpression(bo->getLHS()))
+              if (maySkipOperand(up, access, getLangOpts().CPlusPlus))
                 return false;
               access = up;
             }

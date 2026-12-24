@@ -92,6 +92,10 @@ int call_on_right(int i) { return i++ + ((void)f(), i++); }
 // CHECK-NOT: cir.unsequenced
 int statement_expression(int i) { return ({ f(); i++; }) + i++; }
 
+// CHECK-LABEL: @statement_return(
+// CHECK-NOT: cir.unsequenced
+int statement_return(int i) { return (({ return 1; 0; }), i++) + i++; }
+
 // CHECK-LABEL: @plain_comma(
 // CHECK: cir.unsequenced
 int plain_comma(int i) { return (0, i++) + i++; }
@@ -121,6 +125,30 @@ void initializer(struct S *s, int i) { *s = (struct S){i++, i++}; }
 // CXX: cir.call {{.*}}@f
 // CXX: cir.unsequenced
 int shift(int i) { return f() << (i++ + i++); }
+int *p(void);
+int (*g(void))(int);
+struct Pair { int x, y; };
+// CXX-LABEL: @shift_early(
+// CXX-NOT: cir.unsequenced
+int shift_early(int i) { return (f() << i++) + i++; }
+// CXX-LABEL: @index_early(
+// CXX-NOT: cir.unsequenced
+int index_early(int i) { return p()[i++] + i++; }
+// CXX-LABEL: @call_early(
+// CXX-NOT: cir.unsequenced
+int call_early(int i) { return g()(i++) + i++; }
+// CXX-LABEL: @store_early(
+// CXX-NOT: cir.unsequenced
+int store_early(int i, int *a) { return (a[i++] = f()) + i++; }
+// CXX-LABEL: @list_early(
+// CXX-NOT: cir.unsequenced
+int list_early(int i) { return Pair{f(), i++}.y + i++; }
+// CXX-LABEL: @argument_order(
+// CXX: cir.unsequenced
+int argument_order(int i) { return add(f(), i++) + i++; }
+// CXX-LABEL: @plain_shift(
+// CXX: cir.unsequenced
+int plain_shift(int i) { return (1 << i++) + i++; }
 // CXX-LABEL: @throw_before_increment(
 // CXX-NOT: cir.unsequenced
 int throw_before_increment(int i) { return (throw 1, i++) + i++; }
