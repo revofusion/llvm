@@ -133,8 +133,10 @@ std::unique_ptr<CIRCXXABI> createItaniumCXXABI(LowerModule &lm) {
   switch (lm.getCXXABIKind()) {
   // Note that AArch64 uses the generic ItaniumCXXABI class since it doesn't
   // include the other 32-bit ARM oddities: constructor/destructor return values
-  // and array cookies.
+  // and array cookies. Neither is implemented for GenericARM, where the only
+  // difference made here is the form of member function pointers.
   case clang::TargetCXXABI::GenericAArch64:
+  case clang::TargetCXXABI::GenericARM:
     return std::make_unique<LowerItaniumCXXABI>(
         lm,
         /*useARMMethodPtrABI=*/true,
