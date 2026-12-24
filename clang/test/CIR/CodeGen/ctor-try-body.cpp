@@ -31,14 +31,14 @@ struct HasThings : Base {
   }
 
 // CIR: cir.func {{.*}}@_ZN9HasThingsC2ERK4Ctor(%[[THIS_ARG:.*]]: !cir.ptr<!rec_HasThings> {{.*}}, %[[C_ARG:.*]]: !cir.ptr<!rec_Ctor> {{.*}}) {{.*}}special_member<#cir.cxx_ctor<!rec_HasThings, custom>>{{.*}} {
-// CIR-NEXT:  %[[THIS_ALLOC:.*]] = cir.alloca "this" {{.*}} init : !cir.ptr<!cir.ptr<!rec_HasThings>>
-// CIR-NEXT:  %[[C_ALLOC:.*]] = cir.alloca "c" {{.*}} init const : !cir.ptr<!cir.ptr<!rec_Ctor>>
-// CIR-NEXT:  cir.store %[[THIS_ARG]], %[[THIS_ALLOC]] : !cir.ptr<!rec_HasThings>, !cir.ptr<!cir.ptr<!rec_HasThings>>
-// CIR-NEXT:  cir.store %[[C_ARG]], %[[C_ALLOC]] : !cir.ptr<!rec_Ctor>, !cir.ptr<!cir.ptr<!rec_Ctor>>
+// CIR-NEXT:  %[[THIS_ALLOC:.*]] = cir.alloca "this" {{.*}} init{{.*}} : !cir.ptr<!cir.ptr<!rec_HasThings>>
+// CIR-NEXT:  %[[C_ALLOC:.*]] = cir.alloca "c" {{.*}} init const{{.*}} : !cir.ptr<!cir.ptr<!rec_Ctor>>
+// CIR-NEXT:  cir.store %[[THIS_ARG]], %[[THIS_ALLOC]]{{.*}} : !cir.ptr<!rec_HasThings>, !cir.ptr<!cir.ptr<!rec_HasThings>>
+// CIR-NEXT:  cir.store %[[C_ARG]], %[[C_ALLOC]]{{.*}} : !cir.ptr<!rec_Ctor>, !cir.ptr<!cir.ptr<!rec_Ctor>>
 // CIR-NEXT:  %[[THIS_LOAD:.*]] = cir.load %[[THIS_ALLOC]] : !cir.ptr<!cir.ptr<!rec_HasThings>>, !cir.ptr<!rec_HasThings>
 // CIR-NEXT:  cir.scope {
 // CIR-NEXT:    cir.try {
-// CIR-NEXT:      %[[BASE_ADDR:.*]] = cir.base_class_addr %[[THIS_LOAD]] : !cir.ptr<!rec_HasThings> nonnull [0] -> !cir.ptr<!rec_Base>
+// CIR-NEXT:      %[[BASE_ADDR:.*]] = cir.base_class_addr %[[THIS_LOAD]]{{.*}} : !cir.ptr<!rec_HasThings> nonnull [0] -> !cir.ptr<!rec_Base>
 // CIR-NEXT:      cir.call @_ZN4BaseC2Ev(%[[BASE_ADDR]]) {{.*}} : (!cir.ptr<!rec_Base>{{.*}}) -> ()
 // CIR-NEXT:      %[[FROMCTOR_ADDR:.*]] = cir.cast bitcast %[[THIS_LOAD]] : !cir.ptr<!rec_HasThings> -> !cir.ptr<!rec_FromCtor>
 // CIR-NEXT:      %[[C_LOAD:.*]] = cir.load %[[C_ALLOC]] : !cir.ptr<!cir.ptr<!rec_Ctor>>, !cir.ptr<!rec_Ctor>
@@ -49,6 +49,9 @@ struct HasThings : Base {
 // CIR-NEXT:      %[[CATCH_TOK:.*]], %[[EX_PTR:.*]] = cir.begin_catch %[[CATCH_ARG]] : !cir.eh_token -> (!cir.catch_token, !cir.ptr<!void>)
 // CIR-NEXT:      cir.cleanup.scope {
 // CIR-NEXT:        cir.call @_Z12side_effect2v() : () -> ()
+// CIR-NEXT:        cir.throw
+// CIR-NEXT:        cir.unreachable
+// CIR-NEXT:      ^bb1:
 // CIR-NEXT:        cir.yield
 // CIR-NEXT:      } cleanup all {
 // CIR-NEXT:        cir.end_catch %[[CATCH_TOK]] : !cir.catch_token
@@ -70,6 +73,7 @@ struct HasThings : Base {
 // LLVM:   invoke void @_Z11side_effectv()
 // LLVM:   call ptr @__cxa_begin_catch(ptr %{{.*}})
 // LLVM:   invoke void @_Z12side_effect2v()
+// LLVM:   invoke void @__cxa_rethrow()
 // LLVMCIR:   call void @__cxa_end_catch()
 // OGCG:   invoke void @__cxa_end_catch()
 };

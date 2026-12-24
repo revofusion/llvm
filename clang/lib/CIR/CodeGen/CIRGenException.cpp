@@ -486,7 +486,8 @@ void CIRGenFunction::emitBeginCatch(const CXXCatchStmt *catchStmt,
 
 mlir::LogicalResult
 CIRGenFunction::emitCXXTryStmt(const CXXTryStmt &s,
-                               cxxTryBodyEmitter &bodyCallback) {
+                               cxxTryBodyEmitter &bodyCallback,
+                               bool isFnTryBlock) {
   mlir::Location loc = getLoc(s.getSourceRange());
 
   // Create a scope to hold try local storage for catch params.
@@ -575,6 +576,12 @@ CIRGenFunction::emitCXXTryStmt(const CXXTryStmt &s,
   tryOp.setHandlerTypesAttr(
       mlir::ArrayAttr::get(&getMLIRContext(), handlerAttrs));
 
+  // Determine if we need an implicit rethrow for all these catch handlers;
+  // see the comment below.
+  const bool doImplicitRethrow =
+      isFnTryBlock &&
+      isa<CXXConstructorDecl, CXXDestructorDecl>(curGD.getDecl());
+
   // Emit the catch handler bodies. This has to be done after the try op is
   // created and in place so that we can find the insertion point for the
   // catch parameter alloca.
@@ -612,7 +619,13 @@ CIRGenFunction::emitCXXTryStmt(const CXXTryStmt &s,
     //   reaches the end of a handler of the function-try-block of a
     //   constructor or destructor.
 
-    // TODO(cir): Handle implicit rethrow?
+    // It is important that we only do this on fallthrough and not on return.
+    // If the handler ends in a throw, the builder is in a new block without
+    // predecessors.
+    mlir::Block *fallthrough = builder.getInsertionBlock();
+    if (doImplicitRethrow &&
+        (fallthrough->isEntryBlock() || !fallthrough->hasNoPredecessors()))
+      cgm.getCXXABI().emitRethrow(*this, /*isNoReturn=*/true);
 
     // Fall out through the catch cleanups.
     handlerScope.forceCleanup();
