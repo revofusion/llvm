@@ -2331,8 +2331,9 @@ public:
 
   LValue emitMemberExpr(const MemberExpr *e);
 
-  /// The address of the local `object` of type `ty` in an expression that names
-  /// it: marked with cir::namesConstObjectAttrName if the object is const.
+  /// The address of the variable or temporary `object` of type `ty` in an
+  /// expression that names it: marked with cir::namesConstObjectAttrName if the
+  /// object is const.
   Address getNamedObject(Address object, QualType ty, mlir::Location loc);
 
   /// `object` without the mark of an expression that names a const object

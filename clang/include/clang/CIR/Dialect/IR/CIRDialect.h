@@ -49,7 +49,9 @@ RecordLayoutAttr getRecordLayout(mlir::ModuleOp module, mlir::StringAttr name);
 /// Aeneas producer metadata on the address of a const object that an
 /// expression names, as opposed to one that is being initialized: on the
 /// cir.get_member of a const member, and on a cir.cast bitcast to the same type
-/// for a const variable. That cast is not folded.
+/// for a const variable. That cast is not folded. The mark is the symbol of the
+/// global if the object has one, because lowering can put a call to a
+/// thread_local wrapper in place of the cir.get_global.
 inline constexpr llvm::StringLiteral namesConstObjectAttrName =
     "ast_names_const_object";
 } // namespace cir

@@ -469,6 +469,22 @@ void CIRGenFunction::emitStoreThroughLValue(RValue src, LValue dst,
   emitStoreOfScalar(src.getValue(), dst, isInit);
 }
 
+/// Whether a variable with static storage has a writable global although it is
+/// const, because it is constructed or destroyed at run time.
+static bool isConstWithWritableGlobal(CIRGenFunction &cgf, const VarDecl *vd) {
+  const ASTContext &astContext = cgf.getContext();
+  QualType elementType = astContext.getBaseElementType(vd->getType());
+  if (!cgf.cgm.shouldEmitAeneasMetadata() || !elementType.isConstQualified() ||
+      elementType->isIncompleteType())
+    return false;
+  const VarDecl *init = vd->getInitializingDeclaration();
+  bool needsDtor =
+      vd->needsDestruction(astContext) == QualType::DK_cxx_destructor;
+  return (init && !init->hasConstantInitialization()) ||
+         !vd->getType().isConstantStorage(astContext, /*ExcludeCtor=*/true,
+                                          /*ExcludeDtor=*/!needsDtor);
+}
+
 static LValue emitGlobalVarDeclLValue(CIRGenFunction &cgf, const Expr *e,
                                       const VarDecl *vd) {
   QualType t = e->getType();
@@ -500,6 +516,9 @@ static LValue emitGlobalVarDeclLValue(CIRGenFunction &cgf, const Expr *e,
                                        vd->getType(), AlignmentSource::Decl);
   else
     lv = cgf.makeAddrLValue(addr, t, AlignmentSource::Decl);
+  if (isConstWithWritableGlobal(cgf, vd))
+    lv.setAddress(cgf.getNamedObject(addr, vd->getType(),
+                                     cgf.getLoc(e->getSourceRange())));
   assert(!cir::MissingFeatures::setObjCGCLValueClass());
   return lv;
 }
@@ -1225,8 +1244,10 @@ LValue CIRGenFunction::emitDeclRefLValue(const DeclRefExpr *e) {
             : makeAddrLValue(addr, ty, AlignmentSource::Decl);
 
     // The initializer of a const record or array writes to the alloca, so the
-    // uses that name the variable have to look different.
-    if (vd->hasLocalStorage() && hasAggregateEvaluationKind(vd->getType()))
+    // uses that name the variable have to look different. The same goes for a
+    // static variable that is initialized at run time.
+    if (vd->hasLocalStorage() ? hasAggregateEvaluationKind(vd->getType())
+                              : isConstWithWritableGlobal(*this, vd))
       lv.setAddress(
           getNamedObject(addr, vd->getType(), getLoc(e->getSourceRange())));
 
@@ -1880,7 +1901,13 @@ Address CIRGenFunction::getNamedObject(Address object, QualType ty,
   auto named =
       cir::CastOp::create(builder, loc, object.getPointer().getType(),
                           cir::CastKind::bitcast, object.getPointer());
-  named->setAttr(cir::namesConstObjectAttrName, builder.getUnitAttr());
+  mlir::Value variable = object.getPointer();
+  while (auto cast = variable.getDefiningOp<cir::CastOp>())
+    variable = cast.getSrc();
+  mlir::Attribute mark = builder.getUnitAttr();
+  if (auto global = variable.getDefiningOp<cir::GetGlobalOp>())
+    mark = global.getNameAttr();
+  named->setAttr(cir::namesConstObjectAttrName, mark);
   return object.withPointer(named);
 }
 
