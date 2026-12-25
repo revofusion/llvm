@@ -1988,8 +1988,13 @@ void CIRFlattenCFGPass::runOnOperation() {
       ops.push_back(op);
   });
 
+  // Without a scope, the driver looks for the innermost region around all
+  // operations, which is cubic in the nesting depth.
+  mlir::GreedyRewriteConfig config;
+  config.setScope(&getOperation()->getRegion(0));
+
   // Apply patterns.
-  if (applyOpPatternsGreedily(ops, std::move(patterns)).failed())
+  if (applyOpPatternsGreedily(ops, std::move(patterns), config).failed())
     signalPassFailure();
 }
 
