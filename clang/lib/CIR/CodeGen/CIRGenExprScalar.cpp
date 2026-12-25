@@ -2636,7 +2636,14 @@ mlir::Value ScalarExprEmitter::VisitCastExprImpl(CastExpr *ce) {
       return cgf.cgm.emitNullConstant(destTy,
                                       cgf.getLoc(subExpr->getExprLoc()));
     }
-    return cgf.performAddrSpaceCast(Visit(subExpr), convertType(destTy));
+    // cir.cast changes the pointee type and the address space separately.
+    mlir::Value src = Visit(subExpr);
+    auto srcPtrTy = mlir::cast<cir::PointerType>(src.getType());
+    auto destPtrTy = mlir::cast<cir::PointerType>(convertType(destTy));
+    src = builder.createBitcast(
+        src, builder.getPointerTo(destPtrTy.getPointee(),
+                                  srcPtrTy.getAddrSpace()));
+    return cgf.performAddrSpaceCast(src, destPtrTy);
   }
 
   case CK_AtomicToNonAtomic:

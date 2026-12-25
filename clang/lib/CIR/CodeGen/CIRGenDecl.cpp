@@ -598,7 +598,8 @@ CIRGenModule::getOrCreateStaticVarDecl(const VarDecl &d,
     name = getStaticDeclName(*this, d);
 
   mlir::Type lty = getTypes().convertTypeForMem(ty);
-  assert(!cir::MissingFeatures::addressSpace());
+  mlir::ptr::MemorySpaceAttrInterface addrSpace = cir::toCIRAddressSpaceAttr(
+      getMLIRContext(), getGlobalVarAddressSpace(&d));
 
   // OpenCL variables in local address space and CUDA shared
   // variables cannot have an initializer.
@@ -610,7 +611,8 @@ CIRGenModule::getOrCreateStaticVarDecl(const VarDecl &d,
     init = builder.getZeroInitAttr(convertType(ty));
 
   cir::GlobalOp gv = builder.createVersionedGlobal(
-      getModule(), getLoc(d.getLocation()), name, lty, false, linkage);
+      getModule(), getLoc(d.getLocation()), name, lty, false, linkage,
+      addrSpace);
   setGlobalVarDeclIdentity(gv, &d);
   // The source USR need not distinguish template specializations or sibling
   // scopes. Retain both the ABI name Clang actually chose for C++ static
@@ -795,8 +797,8 @@ cir::GlobalOp CIRGenFunction::addInitializerToStaticVarDecl(
     // there's no visibility into the GetGlobalOp corresponding to this Global.
     // Given those constraints, thread in the GetGlobalOp and update it
     // directly.
-    assert(!cir::MissingFeatures::addressSpace());
-    gvAddr.getAddr().setType(builder.getPointerTo(init.getType()));
+    gvAddr.getAddr().setType(
+        builder.getPointerTo(init.getType(), gv.getAddrSpaceAttr()));
   }
 
   bool needsDtor =
