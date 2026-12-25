@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "CIRGenBuilder.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "clang/CIR/MissingFeatures.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -94,13 +95,13 @@ int64_t CIRGenBuilderTy::computeGlobalViewIndicesFromFlatOffset(
     llvm::SmallVectorImpl<int64_t> &indices) {
   // Moves offset by whole elements. The division rounds down: a negative offset
   // gives a negative index and a rest that isn't negative. Without an index of
-  // 32 bits, which is what LLVM takes for a constant one, nothing changes.
+  // 29 bits, which is what MLIR takes for a constant one, nothing changes.
   auto indexElements = [&](mlir::Type eltTy) {
     int64_t eltSize = layout.getTypeAllocSize(eltTy).getFixedValue();
     if (eltSize == 0)
       return false;
     int64_t index = llvm::divideFloorSigned(offset, eltSize);
-    if (!llvm::isInt<32>(index))
+    if (!llvm::isInt<mlir::LLVM::kGEPConstantBitWidth>(index))
       return false;
     indices.push_back(index);
     offset -= index * eltSize;
