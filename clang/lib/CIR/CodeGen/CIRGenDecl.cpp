@@ -1318,8 +1318,8 @@ void CIRGenFunction::pushIrregularPartialArrayCleanup(
     CharUnits elementAlign, Destroyer *destroyer,
     std::optional<uint64_t> arrayExtent) {
   pushCleanupAndDeferDeactivation<IrregularPartialArrayDestroy>(
-      EHCleanup, arrayBegin, arrayEndPointer, elementType, elementAlign,
-      destroyer, arrayExtent);
+      NormalAndEHCleanup, arrayBegin, arrayEndPointer, elementType,
+      elementAlign, destroyer, arrayExtent);
 }
 
 /// pushEHDestroyIfNeeded - Push the standard destructor for the given type as

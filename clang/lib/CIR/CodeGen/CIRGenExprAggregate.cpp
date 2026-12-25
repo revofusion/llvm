@@ -873,13 +873,13 @@ void AggExprEmitter::emitArrayInit(Address destPtr, cir::ArrayType arrayTy,
   const CharUnits elementAlign =
       destPtr.getAlignment().alignmentOfArrayElement(elementSize);
 
-  // Exception safety requires us to destroy all the already-constructed
-  // members if an initializer throws. For that, we'll need an EH cleanup.
+  // Destroy the already-constructed elements if an initializer throws or jumps
+  // out of a statement expression.
   QualType::DestructionKind dtorKind = elementType.isDestructedType();
   Address endOfInit = Address::invalid();
   CIRGenFunction::CleanupDeactivationScope deactivation(cgf);
 
-  if (dtorKind && cgf.getLangOpts().Exceptions) {
+  if (dtorKind) {
     endOfInit = cgf.createTempAlloca(cirElementPtrType, cgf.getPointerAlign(),
                                      loc, "arrayinit.endOfInit");
     builder.createStore(loc, begin, endOfInit);
