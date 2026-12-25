@@ -140,7 +140,8 @@ mlir::DenseElementsAttr convertToDenseElementsAttr(
 static bool globalViewMatchesPointerLeaf(cir::GlobalViewAttr gv,
                                          mlir::ModuleOp moduleOp,
                                          const mlir::TypeConverter *converter) {
-  if (gv.getIndices() || mlir::isa<cir::IntType, cir::VPtrType>(gv.getType()))
+  if (gv.getIndices() || gv.getOffset() ||
+      mlir::isa<cir::IntType, cir::VPtrType>(gv.getType()))
     return false;
 
   auto ptrTy = mlir::dyn_cast<cir::PointerType>(gv.getType());

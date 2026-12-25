@@ -615,6 +615,15 @@ mlir::Value CIRAttrToValue::visitCirAttr(cir::GlobalViewAttr globalAttr) {
                                   mlir::LLVM::GEPNoWrapFlags::none);
   }
 
+  if (int64_t offset = globalAttr.getOffset()) {
+    mlir::Value bytes = mlir::LLVM::ConstantOp::create(
+        rewriter, loc, rewriter.getI64Type(), offset);
+    addrOp = mlir::LLVM::GEPOp::create(
+        rewriter, loc, addrOp.getType(), rewriter.getI8Type(), addrOp,
+        llvm::ArrayRef<mlir::LLVM::GEPArg>{bytes},
+        mlir::LLVM::GEPNoWrapFlags::none);
+  }
+
   // We can have a global view with an integer type in the case of method
   // pointers. With the Itanium ABI, the #cir.method attribute is lowered to a
   // #cir.global_view with a pointer-sized integer representing the address of

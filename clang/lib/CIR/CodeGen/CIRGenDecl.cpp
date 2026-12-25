@@ -791,7 +791,10 @@ cir::GlobalOp CIRGenFunction::addInitializerToStaticVarDecl(
   // because some types, like unions, can't be completely represented
   // in the LLVM type system.)
   if (gv.getSymType() != init.getType()) {
+    mlir::Type oldType = gv.getSymType();
     gv.setSymType(init.getType());
+    init = mlir::cast<mlir::TypedAttr>(
+        cgm.updateSelfReferences(gv, oldType, init));
 
     // Normally this should be done with a call to cgm.replaceGlobal(oldGV, gv),
     // but since at this point the current block hasn't been really attached,

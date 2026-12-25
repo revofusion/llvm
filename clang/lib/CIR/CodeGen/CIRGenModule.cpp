@@ -1439,15 +1439,19 @@ static cir::GlobalViewAttr createNewGlobalView(CIRGenModule &cgm,
   const cir::CIRDataLayout &layout = cgm.getDataLayout();
   mlir::Type newTy = newGlob.getSymType();
 
-  uint64_t offset =
-      bld.computeOffsetFromGlobalViewIndices(layout, oldTy, oldInds);
-  bld.computeGlobalViewIndicesFromFlatOffset(offset, newTy, layout, newInds);
+  int64_t offset =
+      bld.computeOffsetFromGlobalViewIndices(layout, oldTy, oldInds) +
+      attr.getOffset();
+  int64_t rest = bld.computeGlobalViewIndicesFromFlatOffset(offset, newTy,
+                                                            layout, newInds);
   // A replacement changes the physical storage type of the global, not the
   // type of the object (or subobject) denoted by an existing view.  Keep the
   // view's result type while remapping its indices to the new storage layout.
   auto symbol = mlir::FlatSymbolRefAttr::get(newGlob.getSymNameAttr());
-  return cir::GlobalViewAttr::get(attr.getType(), symbol,
-                                  bld.getI64ArrayAttr(newInds));
+  mlir::ArrayAttr indices;
+  if (!newInds.empty())
+    indices = bld.getI64ArrayAttr(newInds);
+  return cir::GlobalViewAttr::get(attr.getType(), symbol, indices, rest);
 }
 
 static mlir::Attribute getNewInitValue(CIRGenModule &cgm, cir::GlobalOp newGlob,
@@ -1491,6 +1495,16 @@ static mlir::Attribute getNewInitValue(CIRGenModule &cgm, cir::GlobalOp newGlob,
   // is still under development.
   cgm.errorNYI("Unhandled type in getNewInitValue");
   return {};
+}
+
+mlir::Attribute CIRGenModule::updateSelfReferences(cir::GlobalOp global,
+                                                   mlir::Type oldTy,
+                                                   mlir::Attribute init) {
+  if (global.getSymType() == oldTy ||
+      !mlir::isa<cir::GlobalViewAttr, cir::ConstArrayAttr,
+                 cir::ConstRecordAttr>(init))
+    return init;
+  return getNewInitValue(*this, global, oldTy, init);
 }
 
 // We want to replace a global value, but because of CIR's typed pointers,
@@ -2019,6 +2033,11 @@ void CIRGenModule::emitGlobalVarDefinition(const clang::VarDecl *vd,
   }
   assert(!mlir::isa<mlir::NoneType>(initType) && "Should have a type by now");
 
+  mlir::Type oldType = initType;
+  if (auto entry = mlir::dyn_cast_if_present<cir::GlobalOp>(
+          getGlobalValue(getMangledName(vd))))
+    oldType = entry.getSymType();
+
   cir::GlobalOp gv =
       getOrCreateCIRGlobal(vd, initType, ForDefinition_t(!isTentative));
   // TODO(cir): Strip off pointer casts from Entry if we get them?
@@ -2028,6 +2047,7 @@ void CIRGenModule::emitGlobalVarDefinition(const clang::VarDecl *vd,
              "emitGlobalVarDefinition: global initializer with type mismatch");
     return;
   }
+  init = updateSelfReferences(gv, oldType, init);
 
   // Record the lifecycle owner before deciding whether an init function is
   // needed. Early-folded C++ initializers have no ctor region, but retain the

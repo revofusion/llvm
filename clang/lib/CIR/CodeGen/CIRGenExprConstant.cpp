@@ -1330,7 +1330,7 @@ struct ConstantLValue {
   /*implicit*/ ConstantLValue(cir::GlobalViewAttr address)
       : value(address), hasOffsetApplied(false) {}
   /*implicit*/ ConstantLValue(cir::BlockAddressAttr address)
-      : value(address), hasOffsetApplied(true) {}
+      : value(address), hasOffsetApplied(false) {}
 
   ConstantLValue() : value(nullptr), hasOffsetApplied(false) {}
 };
@@ -1372,65 +1372,39 @@ private:
   ConstantLValue
   VisitMaterializeTemporaryExpr(const MaterializeTemporaryExpr *e);
 
-  /// Return GEP-like value offset
-  mlir::ArrayAttr getOffset(mlir::Type ty) {
-    int64_t offset = value.getLValueOffset().getQuantity();
-    cir::CIRDataLayout layout(cgm.getModule());
-    SmallVector<int64_t, 3> idxVec;
-    cgm.getBuilder().computeGlobalViewIndicesFromFlatOffset(offset, ty, layout,
-                                                            idxVec);
-
-    llvm::SmallVector<mlir::Attribute, 3> indices;
-    for (int64_t i : idxVec) {
-      mlir::IntegerAttr intAttr = cgm.getBuilder().getI32IntegerAttr(i);
-      indices.push_back(intAttr);
-    }
-
-    if (indices.empty())
-      return {};
-    return cgm.getBuilder().getArrayAttr(indices);
-  }
-
   /// Apply the value offset to the given constant.
   ConstantLValue applyOffset(ConstantLValue &c) {
+    int64_t offset = value.getLValueOffset().getQuantity();
+
     // Handle attribute constant LValues.
     if (auto attr = mlir::dyn_cast<mlir::Attribute>(c.value)) {
       if (auto gv = mlir::dyn_cast<cir::GlobalViewAttr>(attr)) {
         mlir::Type destTy = cgm.getTypes().convertTypeForMem(destType);
-        assert(!gv.getIndices() && "Global view is already indexed");
-        if (value.getLValueOffset().isZero())
-          return cir::GlobalViewAttr::get(destTy, gv.getSymbol());
+        assert(!gv.getIndices() && !gv.getOffset() &&
+               "Global view is already indexed");
 
-        // The flat byte offset must be resolved against the *referenced
-        // global's* actual storage type, not against the GlobalViewAttr's
-        // declared pointee type. They can differ: e.g. a string literal
-        // decays to `char *`, so the GlobalViewAttr's pointee is the element
-        // type (`!cir.int<s, 8>`) while the underlying global is an array
-        // (`!cir.array<!cir.int<s, 8> x N>`). Walking the element type would
-        // hit a scalar leaf with a non-zero residual offset and trip the
-        // "unexpected type" path in computeGlobalViewIndicesFromFlatOffset.
-        // This mirrors the direct-to-LLVM lowering, which builds the GEP over
-        // the global's storage type (see CIRAttrToValue::visitCirAttr for
-        // GlobalViewAttr).
-        mlir::Type baseTy;
-        if (mlir::Operation *symOp =
-                cgm.getGlobalValue(gv.getSymbol().getValue())) {
-          if (auto globalOp = mlir::dyn_cast<cir::GlobalOp>(symOp))
-            baseTy = globalOp.getSymType();
-        }
-        if (!baseTy) {
-          auto ptrTy = mlir::dyn_cast<cir::PointerType>(gv.getType());
-          if (!ptrTy) {
-            cgm.errorNYI(
-                "ConstantLValue: non-zero offset on integer global view");
-            return {};
-          }
-          baseTy = ptrTy.getPointee();
-        }
-        return cir::GlobalViewAttr::get(destTy, gv.getSymbol(),
-                                        getOffset(baseTy));
+        // Indices apply to the storage type of the global, as in the lowering
+        // to LLVM (see CIRAttrToValue::visitCirAttr for GlobalViewAttr). The
+        // pointee type of the view can differ: a string literal decays to
+        // `char *`, but its global is an array. A function has no indices.
+        SmallVector<int64_t, 3> idxVec;
+        if (auto globalOp = mlir::dyn_cast_if_present<cir::GlobalOp>(
+                cgm.getGlobalValue(gv.getSymbol().getValue())))
+          offset = cgm.getBuilder().computeGlobalViewIndicesFromFlatOffset(
+              offset, globalOp.getSymType(),
+              cir::CIRDataLayout(cgm.getModule()), idxVec);
+
+        mlir::ArrayAttr indices;
+        if (!idxVec.empty())
+          indices = cgm.getBuilder().getI32ArrayAttr(
+              SmallVector<int32_t, 3>(idxVec.begin(), idxVec.end()));
+        return cir::GlobalViewAttr::get(destTy, gv.getSymbol(), indices,
+                                        offset);
       }
-      llvm_unreachable("Unsupported attribute type to offset");
+      if (offset == 0)
+        return c;
+      cgm.errorNYI("ConstantLValue: offset from the address of a label");
+      return {};
     }
 
     cgm.errorNYI("ConstantLValue: non-attribute offset");
@@ -1469,6 +1443,8 @@ mlir::Attribute ConstantLValueEmitter::tryEmit() {
   // Apply the offset if necessary and not already done.
   if (!result.hasOffsetApplied)
     value = applyOffset(result).value;
+  if (!value)
+    return {};
 
   // Convert to the appropriate type; an APValue lvalue can initialize either
   // a pointer or an integer through a pointer-to-integer constant cast.

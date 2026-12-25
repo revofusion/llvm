@@ -1137,6 +1137,11 @@ public:
   /// and references as needed. Erases the old global when done.
   void replaceGlobal(cir::GlobalOp oldGV, cir::GlobalOp newGV);
 
+  /// Adapt the views on \p global in its own initializer \p init, which was
+  /// emitted while the global had the type \p oldTy.
+  mlir::Attribute updateSelfReferences(cir::GlobalOp global, mlir::Type oldTy,
+                                       mlir::Attribute init);
+
   void replaceUsesOfNonProtoTypeWithRealFunction(mlir::Operation *old,
                                                  cir::FuncOp newFn);
 

@@ -89,104 +89,60 @@ clang::CIRGen::CIRGenBuilderTy::getConstFP(mlir::Location loc, mlir::Type t,
   return cir::ConstantOp::create(*this, loc, cir::FPAttr::get(t, fpVal));
 }
 
-void CIRGenBuilderTy::computeGlobalViewIndicesFromFlatOffset(
+int64_t CIRGenBuilderTy::computeGlobalViewIndicesFromFlatOffset(
     int64_t offset, mlir::Type ty, cir::CIRDataLayout layout,
     llvm::SmallVectorImpl<int64_t> &indices) {
-  if (!offset)
-    return;
-
-  // Compute floor-division and a non-negative remainder. A negative flat
-  // offset (e.g. from a pointer one element before the start of an array)
-  // must translate to a negative array index with a non-negative remainder
-  // so that the recursive call can descend into the element type without
-  // a negative offset flowing into the record case below.
-  auto getIndexAndNewOffset =
-      [](int64_t offset, int64_t eltSize) -> std::pair<int64_t, int64_t> {
-    int64_t divRet = offset / eltSize;
-    int64_t modRet = offset % eltSize;
-    if (modRet < 0) {
-      divRet -= 1;
-      modRet += eltSize;
-    }
-    return {divRet, modRet};
+  // Moves offset by whole elements. The division rounds down: a negative offset
+  // gives a negative index and a rest that isn't negative. Without an index of
+  // 32 bits, which is what LLVM takes for a constant one, nothing changes.
+  auto indexElements = [&](mlir::Type eltTy) {
+    int64_t eltSize = layout.getTypeAllocSize(eltTy).getFixedValue();
+    if (eltSize == 0)
+      return false;
+    int64_t index = llvm::divideFloorSigned(offset, eltSize);
+    if (!llvm::isInt<32>(index))
+      return false;
+    indices.push_back(index);
+    offset -= index * eltSize;
+    return true;
   };
 
-  mlir::Type subType =
-      llvm::TypeSwitch<mlir::Type, mlir::Type>(ty)
-          .Case<cir::ArrayType>([&](auto arrayTy) {
-            int64_t eltSize = layout.getTypeAllocSize(arrayTy.getElementType());
-            const auto [index, newOffset] =
-                getIndexAndNewOffset(offset, eltSize);
-            indices.push_back(index);
-            offset = newOffset;
-            return arrayTy.getElementType();
-          })
-          .Case<cir::RecordType>([&](auto recordTy) {
-            ArrayRef<mlir::Type> elts = recordTy.getMembers();
-            int64_t pos = 0;
-            for (size_t i = 0; i < elts.size(); ++i) {
-              int64_t eltSize =
-                  (int64_t)layout.getTypeAllocSize(elts[i]).getFixedValue();
-              unsigned alignMask = layout.getABITypeAlign(elts[i]).value() - 1;
-              if (recordTy.getPacked())
-                alignMask = 0;
-              // Union's fields have the same offset, so no need to change pos
-              // here, we just need to find eltSize that is greater then the
-              // required offset. The same is true for the similar union type
-              // check below
-              if (!recordTy.isUnion())
-                pos = (pos + alignMask) & ~alignMask;
-              assert(offset >= 0);
-              if (offset < pos + eltSize) {
-                indices.push_back(i);
-                offset -= pos;
-                return elts[i];
-              }
-              // No need to update pos here, see the comment above.
-              if (!recordTy.isUnion())
-                pos += eltSize;
-            }
-            llvm_unreachable("offset was not found within the record");
-          })
-          .Case<cir::IntType>([&](cir::IntType intTy) -> mlir::Type {
-            // Integer element type: the offset is a flat element count.
-            // This covers pointer arithmetic through a plain integer base,
-            // e.g. a char* GlobalViewAttr whose pointee type is !s8i rather
-            // than an array — the GEP is getelementptr i8, ptr @sym, i64 N.
-            int64_t eltSize =
-                (int64_t)layout.getTypeAllocSize(intTy).getFixedValue();
-            assert(eltSize > 0 && "element size must be positive");
-            const auto [index, newOffset] =
-                getIndexAndNewOffset(offset, eltSize);
-            if (newOffset != 0) {
-              // A sub-element (mid-scalar) byte offset cannot be modeled as
-              // an element index. Return null so the caller degrades cleanly
-              // instead of recursing without progress.
-              return nullptr;
-            }
-            indices.push_back(index);
-            offset = newOffset;
-            return intTy;
-          })
-          .Default([](mlir::Type otherTy) -> mlir::Type {
-            // A leaf type (float/pointer/bool) was reached while a non-zero
-            // byte offset remains. Callers are expected to walk the
-            // referenced global's *aggregate* storage type so that the offset
-            // is fully consumed by array/record indices before reaching a leaf
-            // (see ConstantLValueEmitter::applyOffset, which resolves the
-            // global symbol's type). If we still end up here it is a
-            // sub-element (mid-scalar) byte offset we don't yet model; return
-            // null so the caller emits a clean error instead of crashing.
-            return nullptr;
-          });
-
-  if (!subType) {
-    // We could not make progress walking the type for this offset. Rather than
-    // crash or emit invalid CIR, leave the offset unresolved; the caller's
-    // errorNYI path (or verifier) will surface a clean diagnostic.
-    return;
+  while (offset) {
+    if (auto arrayTy = mlir::dyn_cast<cir::ArrayType>(ty)) {
+      ty = arrayTy.getElementType();
+      if (!indexElements(ty))
+        return offset;
+    } else if (auto recordTy = mlir::dyn_cast<cir::RecordType>(ty);
+               recordTy && !recordTy.isUnion()) {
+      ArrayRef<mlir::Type> elts = recordTy.getMembers();
+      // Padding, the end of the record and everything outside have no member.
+      size_t i = 0;
+      int64_t pos = 0;
+      for (int64_t end = 0; i < elts.size(); ++i) {
+        // This is RecordType::getElementOffset, but in one pass.
+        uint64_t align = recordTy.getPacked()
+                             ? 1
+                             : layout.layout.getTypeABIAlignment(elts[i]);
+        pos = llvm::alignTo(end, align);
+        end = pos + layout.layout.getTypeSize(elts[i]).getFixedValue();
+        if (offset >= pos && offset < end)
+          break;
+      }
+      if (i == elts.size())
+        return offset;
+      indices.push_back(i);
+      offset -= pos;
+      ty = elts[i];
+    } else {
+      // Members of a union all start at its first byte, and the lowering to
+      // LLVM keeps only one of them, so an index wouldn't help there.
+      // An integer only has an index for arithmetic on the whole global.
+      if (mlir::isa<cir::IntType>(ty) && indices.empty())
+        indexElements(ty);
+      return offset;
+    }
   }
-  computeGlobalViewIndicesFromFlatOffset(offset, subType, layout, indices);
+  return 0;
 }
 
 uint64_t CIRGenBuilderTy::computeOffsetFromGlobalViewIndices(
@@ -196,9 +152,6 @@ uint64_t CIRGenBuilderTy::computeOffsetFromGlobalViewIndices(
   for (int64_t idx : indices) {
     if (auto recordTy = dyn_cast<cir::RecordType>(ty)) {
       offset += recordTy.getElementOffset(layout.layout, idx);
-      const llvm::Align tyAlign = llvm::Align(
-          recordTy.getPacked() ? 1 : layout.layout.getTypeABIAlignment(ty));
-      offset = llvm::alignTo(offset, tyAlign);
       assert(idx < (int64_t)recordTy.getMembers().size());
       ty = recordTy.getMembers()[idx];
     } else if (auto arrayTy = dyn_cast<cir::ArrayType>(ty)) {

@@ -696,8 +696,9 @@ public:
   // Convert byte offset to sequence of high-level indices suitable for
   // GlobalViewAttr. Ideally we shouldn't deal with low-level offsets at all
   // but currently some parts of Clang AST, which we don't want to touch just
-  // yet, return them.
-  void computeGlobalViewIndicesFromFlatOffset(
+  // yet, return them. Returns the bytes that no index can express, for the
+  // offset of the GlobalViewAttr.
+  [[nodiscard]] int64_t computeGlobalViewIndicesFromFlatOffset(
       int64_t offset, mlir::Type ty, cir::CIRDataLayout layout,
       llvm::SmallVectorImpl<int64_t> &indices);
 

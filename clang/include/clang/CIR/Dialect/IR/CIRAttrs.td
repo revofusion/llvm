@@ -762,6 +762,10 @@ def CIR_GlobalViewAttr : CIR_ValueLikeAttr<"GlobalView", "global_view"> {
     for `!cir.ptr`, an offset is applied. The first index is relative to the
     original symbol type, not the produced one.
 
+    An `offset` in bytes is added after the indices. It covers what indices
+    can't express, such as the middle of a scalar, padding, the end of a
+    record, or an address next to a function.
+
     The result type of this attribute may be an integer type. In such a case,
     the pointer to the referenced global is casted to an integer and this
     attribute represents the casted result.
@@ -808,13 +812,15 @@ def CIR_GlobalViewAttr : CIR_ValueLikeAttr<"GlobalView", "global_view"> {
 
   let parameters = (ins AttributeSelfTypeParameter<"">:$type,
                         "mlir::FlatSymbolRefAttr":$symbol,
-                        OptionalParameter<"mlir::ArrayAttr">:$indices);
+                        OptionalParameter<"mlir::ArrayAttr">:$indices,
+                        DefaultValuedParameter<"int64_t", "0">:$offset);
 
   let builders = [
     AttrBuilderWithInferredContext<(ins "mlir::Type":$type,
                                         "mlir::FlatSymbolRefAttr":$symbol,
-                                        CArg<"mlir::ArrayAttr", "{}">:$indices), [{
-      return $_get(type.getContext(), type, symbol, indices);
+                                        CArg<"mlir::ArrayAttr", "{}">:$indices,
+                                        CArg<"int64_t", "0">:$offset), [{
+      return $_get(type.getContext(), type, symbol, indices, offset);
     }]>
   ];
 
@@ -823,6 +829,7 @@ def CIR_GlobalViewAttr : CIR_ValueLikeAttr<"GlobalView", "global_view"> {
     `<`
       $symbol
       (`,` $indices^)?
+      (`offset` $offset^)?
     `>`
   }];
 }
