@@ -372,6 +372,9 @@ static void emitNullBaseClassInitialization(CIRGenFunction &cgf,
          "Expected store to begin at offset zero");
   CIRGenBuilderTy &builder = cgf.getBuilder();
   mlir::Location loc = cgf.getLoc(base->getBeginLoc());
+  cgf.emitActiveUnionMembers(loc, destPtr,
+                             cgf.getContext().getCanonicalTagType(base),
+                             /*value=*/nullptr, /*isCompleteObject=*/false);
   builder.createStore(
       loc, builder.getConstant(loc, cgf.cgm.emitNullConstantForBase(base)),
       destPtr);
@@ -1062,8 +1065,10 @@ void CIRGenFunction::emitNewArrayInitializer(
     mlir::Location loc = numElements.getLoc();
 
     // If the type contains a pointer to data member, its null value isn't all
-    // zeros. Store the null constant into each element instead.
-    if (!cgm.getTypes().isZeroInitializable(elementType)) {
+    // zeros. Store the null constant into each element instead. A memset doesn't
+    // tell the active members of unions either.
+    if (!cgm.getTypes().isZeroInitializable(elementType) ||
+        needsActiveUnionMembers(elementType)) {
       mlir::Type cirElementType = convertTypeForMem(elementType);
       Address begin = curPtr.withElementType(builder, cirElementType);
       CharUnits elementAlign = begin.getAlignment().alignmentOfArrayElement(
@@ -1073,31 +1078,9 @@ void CIRGenFunction::emitNewArrayInitializer(
         remaining = builder.createSub(
             loc, remaining,
             builder.getConstInt(loc, remaining.getType(), initListElements));
-      mlir::Value end =
-          builder.createPtrStride(loc, begin.getPointer(), remaining);
-      Address cursor = createTempAlloca(begin.getPointer().getType(),
-                                        getPointerAlign(), loc,
-                                        "arrayinit.cursor");
-      builder.createStore(loc, begin.getPointer(), cursor);
-      builder.createWhile(
-          loc,
-          /*condBuilder=*/
-          [&](mlir::OpBuilder &, mlir::Location loc) {
-            mlir::Value element = builder.createLoad(loc, cursor);
-            builder.createCondition(cir::CmpOp::create(
-                builder, loc, cir::CmpOpKind::ne, element, end));
-          },
-          /*bodyBuilder=*/
-          [&](mlir::OpBuilder &, mlir::Location loc) {
-            mlir::Value element = builder.createLoad(loc, cursor);
-            emitNullInitialization(
-                loc, Address(element, cirElementType, elementAlign),
-                elementType);
-            mlir::Value one = builder.getConstInt(loc, remaining.getType(), 1);
-            builder.createStore(
-                loc, builder.createPtrStride(loc, element, one), cursor);
-            builder.createYield(loc);
-          });
+      emitArrayElementLoop(loc, begin, remaining, [&](Address element) {
+        emitNullInitialization(loc, element, elementType);
+      });
       return;
     }
 
@@ -1952,7 +1935,13 @@ mlir::Value CIRGenFunction::emitCXXNewExpr(const CXXNewExpr *e) {
 
     assert(!cir::MissingFeatures::sanitizers());
 
-    emitNewInitializer(*this, e, allocType, elementTy, result, numElements,
+    Address object = result;
+    if (const CXXConstructExpr *construct = e->getConstructExpr();
+        construct && !e->isArray() &&
+        construct->requiresZeroInitialization() &&
+        needsActiveUnionMembers(allocType))
+      object = markZeroInitializedObject(getLoc(e->getSourceRange()), result);
+    emitNewInitializer(*this, e, allocType, elementTy, object, numElements,
                        allocSizeWithoutCookie);
 
     // Deactivate the 'operator delete' cleanup if initialization completed.

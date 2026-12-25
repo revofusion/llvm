@@ -1006,8 +1006,11 @@ void CIRGenFunction::emitCXXAggrConstructorCall(
       if (endOfInit.isValid())
         builder.createStore(l, arg, endOfInit);
       assert(!cir::MissingFeatures::sanitizers());
-      if (zeroInitialize)
+      if (zeroInitialize) {
+        if (needsActiveUnionMembers(type))
+          curAddr = markZeroInitializedObject(l, curAddr);
         emitNullInitialization(l, curAddr, type);
+      }
       auto currAVS = AggValueSlot::forAddr(
           curAddr, type.getQualifiers(), AggValueSlot::IsDestructed,
           AggValueSlot::IsNotAliased, AggValueSlot::DoesNotOverlap,

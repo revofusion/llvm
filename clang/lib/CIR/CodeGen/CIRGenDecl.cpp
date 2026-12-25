@@ -374,6 +374,13 @@ void CIRGenFunction::emitAutoVarInit(
         RValue::get(builder.getConstant(initLoc, typedConstant)), lv);
   }
 
+  if (needsActiveUnionMembers(type)) {
+    // Without a value the members are unknown, unless they are all zero.
+    const APValue *value = d.evaluateValue();
+    const auto *construct = dyn_cast<CXXConstructExpr>(init);
+    if (value || (construct && construct->requiresZeroInitialization()))
+      emitActiveUnionMembers(getLoc(d.getSourceRange()), addr, type, value);
+  }
   emitStoresForConstant(cgm, d, addr, type.isVolatileQualified(), builder,
                         typedConstant);
 }

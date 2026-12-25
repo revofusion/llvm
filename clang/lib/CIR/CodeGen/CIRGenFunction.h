@@ -531,6 +531,28 @@ public:
 
   void emitNullInitialization(mlir::Location loc, Address destPtr, QualType ty);
 
+  /// Whether a store of a whole object of this type has to say which members of
+  /// its unions become active.
+  bool needsActiveUnionMembers(QualType ty);
+
+  /// Store a zero to the active member of every union in the object at \p addr,
+  /// before the whole object is stored as one constant that doesn't tell them
+  /// apart. The active members are those of \p value, or without a value the
+  /// first ones, as after zero-initialization.
+  void emitActiveUnionMembers(mlir::Location loc, Address addr, QualType ty,
+                              const APValue *value = nullptr,
+                              bool isCompleteObject = true);
+
+  /// The address of an object in new storage that is zero-initialized before its
+  /// constructor runs. The mark tells a consumer that the object starts here and
+  /// not with the constructor, which would end the active members of its unions.
+  Address markZeroInitializedObject(mlir::Location loc, Address addr);
+
+  /// Emit a loop over the \p count elements from \p begin on.
+  void emitArrayElementLoop(mlir::Location loc, Address begin,
+                            mlir::Value count,
+                            llvm::function_ref<void(Address)> emitElement);
+
 private:
   // Track current variable initialization (if there's one)
   const clang::VarDecl *currVarDecl = nullptr;

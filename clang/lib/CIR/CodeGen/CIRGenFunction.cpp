@@ -1614,6 +1614,226 @@ std::string CIRGenFunction::getCounterAggTmpAsString() {
   return getVersionedTmpName("agg.tmp", counterAggTmp++);
 }
 
+static bool containsUnion(const ASTContext &ctx, QualType ty) {
+  const auto *rd = ctx.getBaseElementType(ty)->getAsCXXRecordDecl();
+  if (!rd || !rd->hasDefinition())
+    return false;
+  return rd->isUnion() ||
+         llvm::any_of(rd->bases(),
+                      [&](const CXXBaseSpecifier &base) {
+                        return containsUnion(ctx, base.getType());
+                      }) ||
+         llvm::any_of(rd->fields(), [&](const FieldDecl *field) {
+           return containsUnion(ctx, field->getType());
+         });
+}
+
+bool CIRGenFunction::needsActiveUnionMembers(QualType ty) {
+  return cgm.shouldEmitAeneasMetadata() && getLangOpts().CPlusPlus &&
+         containsUnion(getContext(), ty);
+}
+
+/// The member that zero-initialization makes active.
+static const FieldDecl *getFirstUnionMember(const RecordDecl *rd) {
+  for (const FieldDecl *field : rd->fields())
+    if (!field->isUnnamedBitField())
+      return field;
+  return nullptr;
+}
+
+/// Store a zero to the first scalar in the object \p lv. Returns false if there
+/// is none.
+static bool emitZeroToFirstScalar(CIRGenFunction &cgf, mlir::Location loc,
+                                  LValue lv) {
+  QualType ty = lv.getType();
+  if (ty->isReferenceType() || ty->isAtomicType())
+    return false;
+
+  switch (CIRGenFunction::getEvaluationKind(ty)) {
+  case cir::TEK_Scalar:
+    cgf.emitStoreThroughLValue(RValue::get(cgf.cgm.emitNullConstant(ty, loc)),
+                               lv, /*isInit=*/true);
+    return true;
+  case cir::TEK_Complex:
+    cgf.emitStoreOfComplex(loc, cgf.cgm.emitNullConstant(ty, loc), lv,
+                           /*isInit=*/true);
+    return true;
+  case cir::TEK_Aggregate:
+    break;
+  }
+
+  CIRGenBuilderTy &builder = cgf.getBuilder();
+  Address addr = lv.getAddress();
+  if (const ConstantArrayType *array =
+          cgf.getContext().getAsConstantArrayType(ty)) {
+    if (array->isZeroSize())
+      return false;
+    QualType elementTy = array->getElementType();
+    mlir::Type cirElementTy = cgf.convertTypeForMem(elementTy);
+    mlir::Value first =
+        builder.maybeBuildArrayDecay(loc, addr.getPointer(), cirElementTy);
+    return emitZeroToFirstScalar(
+        cgf, loc,
+        cgf.makeAddrLValue(Address(first, cirElementTy, addr.getAlignment()),
+                           elementTy));
+  }
+
+  const auto *rd = ty->getAsCXXRecordDecl();
+  if (!rd)
+    return false;
+  if (!rd->isUnion())
+    for (const CXXBaseSpecifier &base : rd->bases()) {
+      const auto *baseDecl = base.getType()->getAsCXXRecordDecl();
+      if (base.isVirtual() || baseDecl->isEmpty())
+        continue;
+      Address baseAddr = cgf.getAddressOfDirectBaseInCompleteClass(
+          loc, addr, rd, baseDecl, /*baseIsVirtual=*/false);
+      if (emitZeroToFirstScalar(cgf, loc,
+                                cgf.makeAddrLValue(baseAddr, base.getType())))
+        return true;
+    }
+  for (const FieldDecl *field : rd->fields()) {
+    if (field->isUnnamedBitField())
+      continue;
+    const auto *fieldDecl = field->getType()->getAsCXXRecordDecl();
+    if (!(fieldDecl && fieldDecl->isEmpty()) &&
+        emitZeroToFirstScalar(cgf, loc, cgf.emitLValueForField(lv, field)))
+      return true;
+    // Only the first member of a union can be meant.
+    if (rd->isUnion())
+      return false;
+  }
+  return false;
+}
+
+Address CIRGenFunction::markZeroInitializedObject(mlir::Location loc,
+                                                  Address addr) {
+  mlir::Value storage = cir::CastOp::create(
+      builder, loc, builder.getVoidPtrTy(), cir::CastKind::bitcast,
+      addr.getPointer());
+  auto object = cir::CastOp::create(builder, loc, addr.getPointer().getType(),
+                                    cir::CastKind::bitcast, storage);
+  object->setAttr("ast_zero_initialized_object", builder.getUnitAttr());
+  return Address(object, addr.getElementType(), addr.getAlignment());
+}
+
+void CIRGenFunction::emitArrayElementLoop(
+    mlir::Location loc, Address begin, mlir::Value count,
+    llvm::function_ref<void(Address)> emitElement) {
+  mlir::Value end = builder.createPtrStride(loc, begin.getPointer(), count);
+  Address cursor = createTempAlloca(begin.getPointer().getType(),
+                                    getPointerAlign(), loc, "arrayinit.cursor");
+  builder.createStore(loc, begin.getPointer(), cursor);
+  builder.createWhile(
+      loc,
+      /*condBuilder=*/
+      [&](mlir::OpBuilder &, mlir::Location loc) {
+        mlir::Value element = builder.createLoad(loc, cursor);
+        builder.createCondition(cir::CmpOp::create(
+            builder, loc, cir::CmpOpKind::ne, element, end));
+      },
+      /*bodyBuilder=*/
+      [&](mlir::OpBuilder &, mlir::Location loc) {
+        mlir::Value element = builder.createLoad(loc, cursor);
+        emitElement(
+            Address(element, begin.getElementType(), begin.getAlignment()));
+        mlir::Value one = builder.getConstInt(loc, count.getType(), 1);
+        builder.createStore(loc, builder.createPtrStride(loc, element, one),
+                            cursor);
+        builder.createYield(loc);
+      });
+}
+
+void CIRGenFunction::emitActiveUnionMembers(mlir::Location loc, Address addr,
+                                            QualType ty, const APValue *value,
+                                            bool isCompleteObject) {
+  if ((value && !value->hasValue()) || !needsActiveUnionMembers(ty))
+    return;
+
+  if (const ConstantArrayType *array =
+          getContext().getAsConstantArrayType(ty)) {
+    QualType elementTy = array->getElementType();
+    mlir::Type cirElementTy = convertTypeForMem(elementTy);
+    const uint64_t size = array->getZExtSize();
+    const uint64_t numValues = value ? value->getArrayInitializedElts() : 0;
+    const APValue *filler =
+        value && value->hasArrayFiller() ? &value->getArrayFiller() : nullptr;
+    CharUnits elementSize = getContext().getTypeSizeInChars(elementTy);
+    Address begin(
+        builder.maybeBuildArrayDecay(loc, addr.getPointer(), cirElementTy),
+        cirElementTy, addr.getAlignment().alignmentOfArrayElement(elementSize));
+    auto getElement = [&](uint64_t i) {
+      return i ? Address(builder.createPtrStride(
+                             loc, begin.getPointer(),
+                             builder.getUInt64(i, loc)),
+                         cirElementTy, begin.getAlignment())
+               : begin;
+    };
+    // A loop is harder to verify than a few stores.
+    const uint64_t numSingle =
+        std::max<uint64_t>(numValues, size <= 16 ? size : 0);
+    for (uint64_t i = 0; i < numSingle; ++i)
+      emitActiveUnionMembers(
+          loc, getElement(i), elementTy,
+          i < numValues ? &value->getArrayInitializedElt(i) : filler);
+    if (numSingle < size)
+      emitArrayElementLoop(loc, getElement(numSingle),
+                           builder.getUInt64(size - numSingle, loc),
+                           [&](Address element) {
+                             emitActiveUnionMembers(loc, element, elementTy,
+                                                    filler);
+                           });
+    return;
+  }
+
+  const auto *rd = ty->getAsCXXRecordDecl();
+  if (!rd)
+    return;
+  LValue lv = makeAddrLValue(addr, ty);
+
+  if (rd->isUnion()) {
+    const FieldDecl *active =
+        value ? value->getUnionField() : getFirstUnionMember(rd);
+    if (!active)
+      return;
+    LValue fieldLV = emitLValueForField(lv, active);
+    if (emitZeroToFirstScalar(*this, loc, fieldLV) && fieldLV.isSimple())
+      emitActiveUnionMembers(loc, fieldLV.getAddress(), active->getType(),
+                             value ? &value->getUnionValue() : nullptr);
+    return;
+  }
+
+  unsigned baseIndex = 0;
+  for (const CXXBaseSpecifier &base : rd->bases()) {
+    const APValue *baseValue =
+        value ? &value->getStructBase(baseIndex++) : nullptr;
+    if (!base.isVirtual() && needsActiveUnionMembers(base.getType()))
+      emitActiveUnionMembers(loc,
+                             getAddressOfDirectBaseInCompleteClass(
+                                 loc, addr, rd,
+                                 base.getType()->getAsCXXRecordDecl(),
+                                 /*baseIsVirtual=*/false),
+                             base.getType(), baseValue,
+                             /*isCompleteObject=*/false);
+  }
+  // A class with virtual bases has no constant value.
+  if (isCompleteObject)
+    for (const CXXBaseSpecifier &base : rd->vbases())
+      if (needsActiveUnionMembers(base.getType()))
+        emitActiveUnionMembers(loc,
+                               getAddressOfDirectBaseInCompleteClass(
+                                   loc, addr, rd,
+                                   base.getType()->getAsCXXRecordDecl(),
+                                   /*baseIsVirtual=*/true),
+                               base.getType(), nullptr,
+                               /*isCompleteObject=*/false);
+  for (const FieldDecl *field : rd->fields())
+    if (needsActiveUnionMembers(field->getType()))
+      emitActiveUnionMembers(
+          loc, emitLValueForField(lv, field).getAddress(), field->getType(),
+          value ? &value->getStructField(field->getFieldIndex()) : nullptr);
+}
+
 void CIRGenFunction::emitNullInitialization(mlir::Location loc, Address destPtr,
                                             QualType ty) {
   // Ignore empty classes in C++.
@@ -1637,9 +1857,24 @@ void CIRGenFunction::emitNullInitialization(mlir::Location loc, Address destPtr,
     return;
   }
 
+  emitActiveUnionMembers(loc, destPtr, ty);
+
   // If the type contains a pointer to data member, its null value isn't all
   // zeros. Store the null constant instead.
   if (!cgm.getTypes().isZeroInitializable(ty)) {
+    // The constant of a union has a type of its own, which doesn't tell the
+    // member either. Store the null value through the member.
+    const auto *rd = ty->getAsCXXRecordDecl();
+    if (rd && rd->isUnion() && needsActiveUnionMembers(ty)) {
+      builder.createStore(loc, builder.getNullValue(convertType(ty), loc),
+                          destPtr);
+      const FieldDecl *first = getFirstUnionMember(rd);
+      emitNullInitialization(
+          loc,
+          emitLValueForField(makeAddrLValue(destPtr, ty), first).getAddress(),
+          first->getType());
+      return;
+    }
     builder.createStore(loc, cgm.emitNullConstant(ty, loc), destPtr);
     return;
   }
