@@ -359,33 +359,22 @@ static void emitNullBaseClassInitialization(CIRGenFunction &cgf,
   // TODO(cir): This only needs handling for the MS CXXABI.
   assert(!cir::MissingFeatures::msabi());
 
-  // If the type contains a pointer to data member we can't memset it to zero.
-  // Instead, create a null constant and copy it to the destination.
-  // TODO: there are other patterns besides zero that we can usefully memset,
-  // like -1, which happens to be the pattern used by member-pointers.
+  // The null constant isn't all zeros if the type contains a pointer to data
+  // member.
   // TODO: isZeroInitializable can be over-conservative in the case where a
   // virtual base contains a member pointer.
-  mlir::TypedAttr nullConstantForBase = cgf.cgm.emitNullConstantForBase(base);
-  if (!cgf.getBuilder().isNullValue(nullConstantForBase)) {
-    cgf.cgm.errorNYI(
-        base->getSourceRange(),
-        "emitNullBaseClassInitialization: base constant is not null");
-  } else {
-    // Otherwise, just memset the whole thing to zero.  This is legal
-    // because in LLVM, all default initializers (other than the ones we just
-    // handled above) are guaranteed to have a bit pattern of all zeros.
-    // TODO(cir): When the MS CXXABI is supported, we will need to iterate over
-    // `stores` and create a separate memset for each one. For now, we know that
-    // there will only be one store and it will begin at offset zero, so that
-    // simplifies this code considerably.
-    assert(stores.size() == 1 && "Expected only one store");
-    assert(stores[0].first == CharUnits::Zero() &&
-           "Expected store to begin at offset zero");
-    CIRGenBuilderTy &builder = cgf.getBuilder();
-    mlir::Location loc = cgf.getLoc(base->getBeginLoc());
-    builder.createStore(loc, builder.getConstant(loc, nullConstantForBase),
-                        destPtr);
-  }
+  // TODO(cir): When the MS CXXABI is supported, we will need to iterate over
+  // `stores` and create a separate store for each one. For now, we know that
+  // there will only be one store and it will begin at offset zero, so that
+  // simplifies this code considerably.
+  assert(stores.size() == 1 && "Expected only one store");
+  assert(stores[0].first == CharUnits::Zero() &&
+         "Expected store to begin at offset zero");
+  CIRGenBuilderTy &builder = cgf.getBuilder();
+  mlir::Location loc = cgf.getLoc(base->getBeginLoc());
+  builder.createStore(
+      loc, builder.getConstant(loc, cgf.cgm.emitNullConstantForBase(base)),
+      destPtr);
 }
 
 void CIRGenFunction::emitCXXConstructExpr(const CXXConstructExpr *e,
@@ -1068,14 +1057,49 @@ void CIRGenFunction::emitNewArrayInitializer(
           endOfInit);
   };
 
-  // Attempt to perform zero-initialization using memset.
-  auto tryMemsetInitialization = [&]() -> bool {
+  // Zero-initialize all elements that have no explicit initializer.
+  auto emitZeroInitialization = [&]() {
     mlir::Location loc = numElements.getLoc();
 
-    // FIXME: If the type is a pointer-to-data-member under the Itanium ABI,
-    // we can initialize with a memset to -1.
-    if (!cgm.getTypes().isZeroInitializable(elementType))
-      return false;
+    // If the type contains a pointer to data member, its null value isn't all
+    // zeros. Store the null constant into each element instead.
+    if (!cgm.getTypes().isZeroInitializable(elementType)) {
+      mlir::Type cirElementType = convertTypeForMem(elementType);
+      Address begin = curPtr.withElementType(builder, cirElementType);
+      CharUnits elementAlign = begin.getAlignment().alignmentOfArrayElement(
+          getContext().getTypeSizeInChars(elementType));
+      mlir::Value remaining = numElements;
+      if (initListElements)
+        remaining = builder.createSub(
+            loc, remaining,
+            builder.getConstInt(loc, remaining.getType(), initListElements));
+      mlir::Value end =
+          builder.createPtrStride(loc, begin.getPointer(), remaining);
+      Address cursor = createTempAlloca(begin.getPointer().getType(),
+                                        getPointerAlign(), loc,
+                                        "arrayinit.cursor");
+      builder.createStore(loc, begin.getPointer(), cursor);
+      builder.createWhile(
+          loc,
+          /*condBuilder=*/
+          [&](mlir::OpBuilder &, mlir::Location loc) {
+            mlir::Value element = builder.createLoad(loc, cursor);
+            builder.createCondition(cir::CmpOp::create(
+                builder, loc, cir::CmpOpKind::ne, element, end));
+          },
+          /*bodyBuilder=*/
+          [&](mlir::OpBuilder &, mlir::Location loc) {
+            mlir::Value element = builder.createLoad(loc, cursor);
+            emitNullInitialization(
+                loc, Address(element, cirElementType, elementAlign),
+                elementType);
+            mlir::Value one = builder.getConstInt(loc, remaining.getType(), 1);
+            builder.createStore(
+                loc, builder.createPtrStride(loc, element, one), cursor);
+            builder.createYield(loc);
+          });
+      return;
+    }
 
     // Optimization: since zero initialization will just set the memory
     // to all zeroes, generate a single memset to do it in one shot.
@@ -1097,7 +1121,6 @@ void CIRGenFunction::emitNewArrayInitializer(
         builder.createPtrBitcast(curPtr.getPointer(), cgm.voidTy);
     builder.createMemSet(loc, castOp, builder.getConstInt(loc, cgm.uInt8Ty, 0),
                          remainingSize);
-    return true;
   };
 
   const InitListExpr *ile = dyn_cast<InitListExpr>(init);
@@ -1158,9 +1181,7 @@ void CIRGenFunction::emitNewArrayInitializer(
         curPtr = curPtr.withPointer(builder.createPtrStride(
             initLoc, curPtr.getPointer(), initListElementsOp));
 
-        bool ok = tryMemsetInitialization();
-        (void)ok;
-        assert(ok && "couldn't memset character type?");
+        emitZeroInitialization();
       }
       return;
     }
@@ -1257,8 +1278,8 @@ void CIRGenFunction::emitNewArrayInitializer(
       if (!cce->requiresZeroInitialization() || ctor->getParent()->isEmpty())
         return;
 
-      if (tryMemsetInitialization())
-        return;
+      emitZeroInitialization();
+      return;
     }
 
     // Store the new Cleanup position for irregular Cleanups.
@@ -1308,15 +1329,9 @@ void CIRGenFunction::emitNewArrayInitializer(
     return;
   }
 
-  // If this is value-initialization, we can usually use memset.
-  ImplicitValueInitExpr ivie(elementType);
   if (isa<ImplicitValueInitExpr>(init)) {
-    if (tryMemsetInitialization())
-      return;
-    // Switch to an ImplicitValueInitExpr for the element type. This handles
-    // only one case: multidimensional array new of pointers to members. In
-    // all other cases, we already have an initializer for the array element.
-    init = &ivie;
+    emitZeroInitialization();
+    return;
   }
 
   // At this point we should have found an initializer for the individual
@@ -1324,13 +1339,15 @@ void CIRGenFunction::emitNewArrayInitializer(
   assert(getContext().hasSameUnqualifiedType(elementType, init->getType()) &&
          "got wrong type of element to initialize");
 
-  // If we have a struct whose every field is value-initialized, we can
-  // usually use memset.
+  // If we have a struct whose every field is value-initialized, the whole
+  // element is zero-initialized.
   if (auto *ile = dyn_cast<InitListExpr>(init)) {
 
-    // If we have an empty initializer list, we can usually use memset.
-    if (ile->getNumInits() == 0 && tryMemsetInitialization())
+    // The same holds for an empty initializer list.
+    if (ile->getNumInits() == 0) {
+      emitZeroInitialization();
       return;
+    }
 
     if (const auto *rtype = ile->getType()->getAsCanonical<RecordType>()) {
       if (rtype->getDecl()->isStruct()) {
@@ -1346,8 +1363,10 @@ void CIRGenFunction::emitNewArrayInitializer(
           for (unsigned i = 0, e = ile->getNumInits(); i != e; ++i)
             if (!isa<ImplicitValueInitExpr>(ile->getInit(i)))
               --numElements;
-        if (ile->getNumInits() == numElements && tryMemsetInitialization())
+        if (ile->getNumInits() == numElements) {
+          emitZeroInitialization();
           return;
+        }
       }
     }
   }

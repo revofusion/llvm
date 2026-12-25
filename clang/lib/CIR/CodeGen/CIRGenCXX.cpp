@@ -51,6 +51,20 @@ void CIRGenFunction::emitInvariantStart(CharUnits size, mlir::Value addr,
       mlir::ValueRange{sizeValue, addr});
 }
 
+/// CIR creates a global with the type of its initial value, which can differ
+/// from the declared type, for example if it contains a union. Return its
+/// address \p addr as a pointer to the declared type of \p vd.
+static Address getAddressOfDeclaredType(CIRGenFunction &cgf, mlir::Value addr,
+                                        const VarDecl *vd) {
+  mlir::Type declaredTy = cgf.convertTypeForMem(vd->getType());
+  auto ptrTy = mlir::cast<cir::PointerType>(addr.getType());
+  if (ptrTy.getPointee() != declaredTy)
+    addr = cgf.getBuilder().createBitcast(
+        addr.getLoc(), addr,
+        cir::PointerType::get(declaredTy, ptrTy.getAddrSpace()));
+  return Address(addr, declaredTy, cgf.getContext().getDeclAlign(vd));
+}
+
 static void emitDeclInit(CIRGenFunction &cgf, const VarDecl *varDecl,
                          cir::GlobalOp globalOp, mlir::Region &ctorRegion) {
   assert((varDecl->hasGlobalStorage() ||
@@ -70,8 +84,8 @@ static void emitDeclInit(CIRGenFunction &cgf, const VarDecl *varDecl,
   lexScope.setAsGlobalInit();
   builder.setInsertionPointToStart(block);
 
-  Address declAddr(cgf.cgm.getAddrOfGlobalVar(varDecl),
-                   cgf.cgm.getASTContext().getDeclAlign(varDecl));
+  Address declAddr = getAddressOfDeclaredType(
+      cgf, cgf.cgm.getAddrOfGlobalVar(varDecl), varDecl);
 
   QualType type = varDecl->getType();
   LValue lv = cgf.makeAddrLValue(declAddr, type);
@@ -163,19 +177,9 @@ static void emitDeclDestroy(CIRGenFunction &cgf, const VarDecl *vd,
     // call right here.
     auto gd = GlobalDecl(dtor, Dtor_Complete);
     fnOp = cgm.getAddrAndTypeOfCXXStructor(gd).second;
-    // When a global has a constant initializer that fixes the active member
-    // of a union (e.g. an SSO short variant), CIR creates the global with
-    // the initializer's narrowed record type, so `getAddrOfGlobalVar` returns
-    // a pointer to the narrowed type rather than the variable's declared
-    // type.  Mirror the cast pattern from `emitGlobalVarDeclLValue` so the
-    // destructor receives a `this` pointer typed as the declared class.
-    mlir::Value thisAddr = cgm.getAddrOfGlobalVar(vd);
-    mlir::Type realVarTy = cgm.getTypes().convertTypeForMem(type);
-    cir::PointerType realPtrTy = cir::PointerType::get(
-        realVarTy,
-        mlir::cast<cir::PointerType>(thisAddr.getType()).getAddrSpace());
-    if (realPtrTy != thisAddr.getType())
-      thisAddr = builder.createBitcast(thisAddr.getLoc(), thisAddr, realPtrTy);
+    mlir::Value thisAddr =
+        getAddressOfDeclaredType(cgf, cgm.getAddrOfGlobalVar(vd), vd)
+            .getPointer();
     builder.createCallOp(cgf.getLoc(vd->getSourceRange()),
                          mlir::FlatSymbolRefAttr::get(fnOp.getSymNameAttr()),
                          mlir::ValueRange{thisAddr});
@@ -195,9 +199,8 @@ static void emitDeclDestroy(CIRGenFunction &cgf, const VarDecl *vd,
     mlir::Value globalVal = builder.createGetGlobal(addr);
     globalVal.getDefiningOp<cir::GetGlobalOp>().setStaticLocal(
         addr.getStaticLocalGuard().has_value());
-    CharUnits alignment = cgf.getContext().getDeclAlign(vd);
-    Address globalAddr{globalVal, cgf.convertTypeForMem(type), alignment};
-    cgf.emitDestroy(globalAddr, type, cgf.getDestroyer(dtorKind));
+    cgf.emitDestroy(getAddressOfDeclaredType(cgf, globalVal, vd), type,
+                    cgf.getDestroyer(dtorKind));
   }
 
   builder.setInsertionPointToEnd(block);

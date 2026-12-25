@@ -1131,7 +1131,7 @@ public:
 
   mlir::Attribute VisitImplicitValueInitExpr(ImplicitValueInitExpr *e,
                                              QualType t) {
-    return cgm.getBuilder().getZeroInitAttr(cgm.convertType(t));
+    return cgm.emitNullConstantAttr(t);
   }
 
   mlir::Attribute VisitInitListExpr(InitListExpr *ile, QualType t) {
@@ -1197,7 +1197,7 @@ public:
       return {};
     }
 
-    return cgm.getBuilder().getZeroInitAttr(cgm.convertType(ty));
+    return cgm.emitNullConstantAttr(ty);
   }
 
   mlir::Attribute VisitStringLiteral(StringLiteral *e, QualType t) {
@@ -1748,15 +1748,58 @@ static mlir::TypedAttr emitNullConstantForBase(CIRGenModule &cgm,
                                                mlir::Type baseType,
                                                const CXXRecordDecl *baseDecl);
 
+/// Emit the null constant of a record that contains a pointer to data member.
+/// Null isn't all zeros there, but zero-initialization still zeroes the
+/// padding, so padding is spelled out. The constant has the type of the record
+/// if that type has no implicit padding and contains no such union.
 static mlir::TypedAttr emitNullConstant(CIRGenModule &cgm, const RecordDecl *rd,
                                         bool asCompleteObject) {
   const CIRGenRecordLayout &layout = cgm.getTypes().getCIRGenRecordLayout(rd);
   mlir::Type ty = (asCompleteObject ? layout.getCIRType()
                                     : layout.getBaseSubobjectCIRType());
   auto recordTy = mlir::cast<cir::RecordType>(ty);
+  CIRGenBuilderTy &builder = cgm.getBuilder();
+  const cir::CIRDataLayout &dataLayout = cgm.getDataLayout();
+
+  ConstantAggregateBuilder constant(cgm);
+  CharUnits end = CharUnits::Zero();
+  auto padTo = [&](CharUnits offset) {
+    if (offset <= end)
+      return;
+    constant.add(builder.getZeroInitAttr(cir::ArrayType::get(
+                     cgm.uCharTy, (offset - end).getQuantity())),
+                 end, /*allowOverwrite=*/false);
+    end = offset;
+  };
+  auto append = [&](mlir::TypedAttr element, CharUnits offset) {
+    padTo(offset);
+    constant.add(element, offset, /*allowOverwrite=*/false);
+    end = offset + CharUnits::fromQuantity(
+                       dataLayout.getTypeAllocSize(element.getType()));
+  };
+  auto finish = [&]() {
+    padTo(CharUnits::fromQuantity(dataLayout.getTypeAllocSize(recordTy)));
+    return mlir::cast<mlir::TypedAttr>(
+        constant.build(recordTy, /*allowOversized=*/false));
+  };
+
+  // Zero-initializing a union initializes its first named member. The union
+  // type lists all members at offset zero, so a constant of that type couldn't
+  // say which one has the value.
+  if (rd->isUnion()) {
+    for (const FieldDecl *field : rd->fields()) {
+      const auto *fieldRD = field->getType()->getAsRecordDecl();
+      if (!field->getIdentifier() &&
+          !(fieldRD && fieldRD->findFirstNamedDataMember()))
+        continue;
+      append(cgm.emitNullConstantAttr(field->getType()), CharUnits::Zero());
+      break;
+    }
+    return finish();
+  }
 
   unsigned numElements = recordTy.getNumElements();
-  SmallVector<mlir::Attribute> elements(numElements);
+  SmallVector<mlir::TypedAttr> elements(numElements);
 
   auto *cxxrd = dyn_cast<CXXRecordDecl>(rd);
   // Fill in all the bases.
@@ -1792,35 +1835,33 @@ static mlir::TypedAttr emitNullConstant(CIRGenModule &cgm, const RecordDecl *rd,
       unsigned fieldIndex = layout.getCIRFieldNo(field);
       elements[fieldIndex] = cgm.emitNullConstantAttr(field->getType());
     }
-
-    // For unions, stop after the first named field.
-    if (rd->isUnion()) {
-      if (field->getIdentifier())
-        break;
-      if (const auto *fieldRD = field->getType()->getAsRecordDecl())
-        if (fieldRD->findFirstNamedDataMember())
-          break;
-    }
   }
 
   // Fill in the virtual bases, if we're working with the complete object.
   if (cxxrd && asCompleteObject) {
-    for ([[maybe_unused]] const CXXBaseSpecifier &vbase : cxxrd->vbases()) {
-      cgm.errorNYI(vbase.getSourceRange(), "emitNullConstant: virtual base");
-      return {};
+    for (const CXXBaseSpecifier &vbase : cxxrd->vbases()) {
+      const auto *baseDecl = vbase.getType()->castAsCXXRecordDecl();
+      // Ignore empty bases.
+      if (isEmptyRecordForLayout(cgm.getASTContext(), vbase.getType()))
+        continue;
+
+      unsigned fieldIndex = layout.getVirtualBaseCIRFieldNo(baseDecl);
+      // We might have already laid this field out.
+      if (elements[fieldIndex])
+        continue;
+
+      mlir::Type baseType = recordTy.getElementType(fieldIndex);
+      elements[fieldIndex] = emitNullConstantForBase(cgm, baseType, baseDecl);
     }
   }
 
-  // Now go through all other fields and zero them out.
-  for (unsigned i = 0; i != numElements; ++i) {
-    if (!elements[i])
-      elements[i] =
-          cgm.getBuilder().getZeroInitAttr(recordTy.getElementType(i));
-  }
-
-  mlir::MLIRContext *mlirContext = recordTy.getContext();
-  return cir::ConstRecordAttr::get(recordTy,
-                                   mlir::ArrayAttr::get(mlirContext, elements));
+  // All other elements are zero.
+  for (auto [i, element] : llvm::enumerate(elements))
+    append(element ? element
+                   : builder.getZeroInitAttr(recordTy.getElementType(i)),
+           CharUnits::fromQuantity(
+               recordTy.getElementOffset(dataLayout.layout, i)));
+  return finish();
 }
 
 /// Emit the null constant for a base subobject.
@@ -2177,9 +2218,13 @@ mlir::TypedAttr CIRGenModule::emitNullConstantAttr(QualType t) {
   if (getTypes().isZeroInitializable(t))
     return builder.getZeroInitAttr(getTypes().convertTypeForMem(t));
 
-  if (getASTContext().getAsConstantArrayType(t)) {
-    errorNYI("CIRGenModule::emitNullConstantAttr ConstantArrayType");
-    return {};
+  if (const ConstantArrayType *cat =
+          getASTContext().getAsConstantArrayType(t)) {
+    mlir::TypedAttr element = emitNullConstantAttr(cat->getElementType());
+    SmallVector<mlir::TypedAttr> noElements;
+    return mlir::cast<mlir::TypedAttr>(emitArrayConstant(
+        *this, getTypes().convertTypeForMem(t), element.getType(),
+        cat->getZExtSize(), noElements, /*filler=*/element));
   }
 
   if (const RecordType *rt = t->getAs<RecordType>())
@@ -2193,5 +2238,7 @@ mlir::TypedAttr CIRGenModule::emitNullConstantAttr(QualType t) {
 
 mlir::TypedAttr
 CIRGenModule::emitNullConstantForBase(const CXXRecordDecl *record) {
-  return ::emitNullConstant(*this, record, false);
+  return ::emitNullConstantForBase(
+      *this, getTypes().getCIRGenRecordLayout(record).getBaseSubobjectCIRType(),
+      record);
 }

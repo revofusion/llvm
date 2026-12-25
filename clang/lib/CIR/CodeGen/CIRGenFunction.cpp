@@ -1633,17 +1633,15 @@ void CIRGenFunction::emitNullInitialization(mlir::Location loc, Address destPtr,
     if (isa<VariableArrayType>(getContext().getAsArrayType(ty))) {
       cgm.errorNYI(loc,
                    "emitNullInitialization for zero size VariableArrayType");
-    } else {
-      return;
     }
+    return;
   }
 
-  // If the type contains a pointer to data member we can't memset it to zero.
-  // Instead, create a null constant and copy it to the destination.
-  // TODO: there are other patterns besides zero that we can usefully memset,
-  // like -1, which happens to be the pattern used by member-pointers.
+  // If the type contains a pointer to data member, its null value isn't all
+  // zeros. Store the null constant instead.
   if (!cgm.getTypes().isZeroInitializable(ty)) {
-    cgm.errorNYI(loc, "type is not zero initializable");
+    builder.createStore(loc, cgm.emitNullConstant(ty, loc), destPtr);
+    return;
   }
 
   // In LLVM Codegen: otherwise, just memset the whole thing to zero using

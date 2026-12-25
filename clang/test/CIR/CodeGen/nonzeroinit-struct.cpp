@@ -40,23 +40,24 @@ struct Trivial {
 
 // This CAN be zero-initialized.
 WithMemPtr mpt;
-// CIR-DAG: cir.global external @mpt = #cir.zero : !rec_WithMemPtr {alignment = 8 : i64}
+// CIR-DAG: cir.global external @mpt = #cir.zero : !rec_WithMemPtr {alignment = 8 : i64{{[,}]}}
 // LLVM-DAG: @mpt = global %struct.WithMemPtr zeroinitializer, align 8
 
 WithMemPtr mpt_init{1, 2.0, &Other::func};
-// CIR-BEFORE-DAG: cir.global external @mpt_init = #cir.const_record<{#cir.int<1>, #cir.fp<2.000000e+00>, #cir.method<@_ZN5Other4funcEif>}> : !rec_WithMemPtr {alignment = 8 : i64}
-// CIR-AFTER-DAG: cir.global external @mpt_init = #cir.const_record<{#cir.int<1>, #cir.fp<2.000000e+00>, #cir.const_record<{#cir.global_view<@_ZN5Other4funcEif>, #cir.int<0>}> : !rec_anon_struct}> : !rec_WithMemPtr {alignment = 8 : i64}
+// CIR-BEFORE-DAG: cir.global external @mpt_init = #cir.const_record<{#cir.int<1>, #cir.fp<2.000000e+00>, #cir.method<@_ZN5Other4funcEif>}> : !rec_WithMemPtr {alignment = 8 : i64{{[,}]}}
+// CIR-AFTER-DAG: cir.global external @mpt_init = #cir.const_record<{#cir.int<1>, #cir.fp<2.000000e+00>, #cir.const_record<{#cir.global_view<@_ZN5Other4funcEif>, #cir.int<0>}> : !rec_anon_struct}> : !rec_WithMemPtr {alignment = 8 : i64{{[,}]}}
 // LLVM-DAG: @mpt_init = global %struct.WithMemPtr { i32 1, double 2.000000e+00, { i64, i64 } { i64 ptrtoint (ptr @_ZN5Other4funcEif to i64), i64 0 } }, align 8
 
 // This case has a trivial default constructor, but can't be zero-initialized.
+// The padding is zero.
 Trivial t;
-// CIR-BEFORE-DAG: cir.global external @t = #cir.const_record<{#cir.int<0>, #cir.fp<0.000000e+00>, #cir.data_member<null>}> : !rec_Trivial {alignment = 8 : i64}
-// CIR-AFTER-DAG: cir.global external @t = #cir.const_record<{#cir.int<0>, #cir.fp<0.000000e+00>, #cir.int<-1>}> : !rec_Trivial {alignment = 8 : i64}
-// LLVM-DAG: @t = global %struct.Trivial { i32 0, double 0.000000e+00, i64 -1 }, align 8
+// CIR-BEFORE-DAG: cir.global external @t = #cir.const_record<{#cir.int<0>, #cir.zero, #cir.fp<0.000000e+00>, #cir.data_member<null>}> : !rec_anon_struct {alignment = 8 : i64{{[,}]}}
+// CIR-AFTER-DAG: cir.global external @t = #cir.const_record<{#cir.int<0>, #cir.zero, #cir.fp<0.000000e+00>, #cir.int<-1>}> : !rec_anon_struct1 {alignment = 8 : i64{{[,}]}}
+// LLVM-DAG: @t = global {{.*}} { i32 0, {{(\[4 x i8\] zeroinitializer, )?}}double 0.000000e+00, i64 -1 }, align 8
 
 Trivial t_init{1,2.2, &Other::x};
-// CIR-BEFORE-DAG: cir.global external @t_init = #cir.const_record<{#cir.int<1>, #cir.fp<2.200000e+00>, #cir.data_member<0>}> : !rec_Trivial {alignment = 8 : i64}
-// CIR-AFTER-DAG: cir.global external @t_init = #cir.const_record<{#cir.int<1>, #cir.fp<2.200000e+00>, #cir.int<0>}> : !rec_Trivial {alignment = 8 : i64}
+// CIR-BEFORE-DAG: cir.global external @t_init = #cir.const_record<{#cir.int<1>, #cir.fp<2.200000e+00>, #cir.data_member<0>}> : !rec_Trivial {alignment = 8 : i64{{[,}]}}
+// CIR-AFTER-DAG: cir.global external @t_init = #cir.const_record<{#cir.int<1>, #cir.fp<2.200000e+00>, #cir.int<0>}> : !rec_Trivial {alignment = 8 : i64{{[,}]}}
 // LLVM-DAG: @t_init = global %struct.Trivial { i32 1, double 2.200000e+00, i64 0 }, align 8
 
 extern "C" void local() {

@@ -602,12 +602,15 @@ CIRGenModule::getOrCreateStaticVarDecl(const VarDecl &d,
 
   // OpenCL variables in local address space and CUDA shared
   // variables cannot have an initializer.
-  mlir::Attribute init = nullptr;
+  mlir::TypedAttr init = nullptr;
   if (ty.getAddressSpace() == LangAS::opencl_local ||
-      d.hasAttr<CUDASharedAttr>() || d.hasAttr<LoaderUninitializedAttr>())
+      d.hasAttr<CUDASharedAttr>() || d.hasAttr<LoaderUninitializedAttr>()) {
     init = cir::UndefAttr::get(lty);
-  else
-    init = builder.getZeroInitAttr(convertType(ty));
+  } else {
+    init = emitNullConstantAttr(ty);
+    // The null constant of some records, like unions, has its own type.
+    lty = init.getType();
+  }
 
   cir::GlobalOp gv = builder.createVersionedGlobal(
       getModule(), getLoc(d.getLocation()), name, lty, false, linkage);
