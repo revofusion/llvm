@@ -1335,6 +1335,13 @@ void AggExprEmitter::visitCXXParenListOrInitListExpr(
       return;
     }
 
+    // In C, `{}` makes every byte of the union zero (C23 6.7.11p11), so that
+    // any member can be read, not only the first one.
+    if (!numInitElements && !cgf.getLangOpts().CPlusPlus) {
+      cgf.emitNullInitialization(loc, dest.getAddress(), e->getType());
+      return;
+    }
+
     // FIXME: volatility
     FieldDecl *initedField = initializedFieldInUnion;
 
