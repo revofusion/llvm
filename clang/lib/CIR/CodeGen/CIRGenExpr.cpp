@@ -2356,6 +2356,26 @@ static void pushTemporaryCleanup(CIRGenFunction &cgf,
   }
 }
 
+bool CIRGenFunction::shouldEndTemporaryLifetime(
+    const MaterializeTemporaryExpr *e) {
+  assert(!cir::MissingFeatures::emitLifetimeMarkers());
+  if (!cgm.shouldEmitAeneasMetadata() ||
+      e->getStorageDuration() != SD_FullExpression)
+    return false;
+  SmallVector<const Expr *, 2> commaLHSs;
+  SmallVector<SubobjectAdjustment, 2> adjustments;
+  return e->getSubExpr()
+             ->skipRValueSubobjectAdjustments(commaLHSs, adjustments)
+             ->getType()
+             .isDestructedType() == QualType::DK_none;
+}
+
+void CIRGenFunction::endTemporaryLifetime(CIRGenFunction &cgf, Address addr,
+                                          QualType type) {
+  cir::AllocaOp alloca = addr.getUnderlyingAllocaOp();
+  cir::LifetimeEndOp::create(cgf.builder, alloca.getLoc(), alloca);
+}
+
 LValue CIRGenFunction::emitMaterializeTemporaryExpr(
     const MaterializeTemporaryExpr *m) {
   const Expr *e = m->getSubExpr();
@@ -2402,16 +2422,17 @@ LValue CIRGenFunction::emitMaterializeTemporaryExpr(
     }
   } else {
     // A temporary without a destructor ends with its full-expression, which
-    // nothing else in CIR marks.
-    assert(!cir::MissingFeatures::emitLifetimeMarkers());
-    if (cgm.shouldEmitAeneasMetadata() &&
-        m->getStorageDuration() == SD_FullExpression &&
-        e->getType().isDestructedType() == QualType::DK_none) {
+    // nothing else in CIR marks. Destructors, handlers and code after a jump
+    // out of the expression can still have its address, so this is a cleanup.
+    const bool endsLifetime = shouldEndTemporaryLifetime(m);
+    if (endsLifetime) {
       cir::AllocaOp alloca = object.getUnderlyingAllocaOp();
       cir::LifetimeStartOp::create(builder, alloca.getLoc(), alloca);
-      fullExprTemporaries.push_back(object);
     }
     emitAnyExprToMem(e, object, Qualifiers(), /*isInitializer=*/true);
+    if (endsLifetime)
+      pushDestroy(getLifetimeMarkerKind(), object, e->getType(),
+                  endTemporaryLifetime);
   }
   pushTemporaryCleanup(*this, m, e, object);
 

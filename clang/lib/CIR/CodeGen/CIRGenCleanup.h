@@ -115,6 +115,10 @@ class alignas(EHScopeStack::ScopeStackAlignment) EHCleanupScope
   /// Cleanup scope op that represent the current scope in CIR
   cir::CleanupScopeOp cleanupScopeOp;
 
+  /// Size of CIRGenFunction::deferredConditionalCleanupStack when this scope
+  /// was entered.
+  size_t firstConditionalTemporary;
+
 public:
   /// Gets the size required for a lazy cleanup scope with the given
   /// cleanup-data requirements.
@@ -128,10 +132,12 @@ public:
 
   EHCleanupScope(bool isNormal, bool isEH, unsigned cleanupSize,
                  cir::CleanupScopeOp cleanupScopeOp,
+                 size_t firstConditionalTemporary,
                  EHScopeStack::stable_iterator enclosingNormal,
                  EHScopeStack::stable_iterator enclosingEH)
       : EHScope(EHScope::Cleanup, enclosingEH),
-        enclosingNormal(enclosingNormal), cleanupScopeOp(cleanupScopeOp) {
+        enclosingNormal(enclosingNormal), cleanupScopeOp(cleanupScopeOp),
+        firstConditionalTemporary(firstConditionalTemporary) {
     cleanupBits.isNormalCleanup = isNormal;
     cleanupBits.isEHCleanup = isEH;
     cleanupBits.isActive = true;
@@ -157,6 +163,7 @@ public:
   void setActive(bool isActive) { cleanupBits.isActive = isActive; }
 
   bool isLifetimeMarker() const { return cleanupBits.isLifetimeMarker; }
+  void setLifetimeMarker() { cleanupBits.isLifetimeMarker = true; }
 
   bool hasActiveFlag() const { return activeFlag.isValid(); }
   Address getActiveFlag() const { return activeFlag; }
@@ -188,6 +195,9 @@ public:
   }
 
   cir::CleanupScopeOp getCleanupScopeOp() { return cleanupScopeOp; }
+  size_t getFirstConditionalTemporary() const {
+    return firstConditionalTemporary;
+  }
 
   static bool classof(const EHScope *scope) {
     return (scope->getKind() == Cleanup);

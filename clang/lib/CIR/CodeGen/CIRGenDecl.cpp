@@ -1553,7 +1553,8 @@ void CIRGenFunction::emitArrayDestroy(mlir::Value begin,
 void CIRGenFunction::emitDestroy(Address addr, QualType type,
                                  Destroyer *destroyer) {
   const ArrayType *arrayType = getContext().getAsArrayType(type);
-  if (!arrayType)
+  // The lifetime of an array ends as a whole.
+  if (!arrayType || destroyer == endTemporaryLifetime)
     return destroyer(*this, addr, type);
 
   mlir::Value length = emitArrayLength(arrayType, type, addr);

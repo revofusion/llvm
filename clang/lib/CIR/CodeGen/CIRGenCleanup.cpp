@@ -82,16 +82,29 @@ private:
   llvm::DenseMap<const MaterializeTemporaryExpr *, uint64_t> &materialized;
 };
 
-/// Finds out whether emitting an expression creates a temporary with a
-/// destructor that lives until the end of the current full-expression.
-class DestructedTemporaryFinder
-    : public RecursiveASTVisitor<DestructedTemporaryFinder> {
+/// Finds out whether emitting an expression creates temporaries that need a
+/// cleanup at the end of the current full-expression.
+class FullExprTemporaryFinder
+    : public RecursiveASTVisitor<FullExprTemporaryFinder> {
+  CIRGenFunction &cgf;
+
 public:
+  bool foundDestructor = false;
+  bool foundLifetime = false;
+
+  explicit FullExprTemporaryFinder(CIRGenFunction &cgf) : cgf(cgf) {}
   // `a < b` can call operator<=> and compare its result, which is a temporary
   // of the implicit form only.
   bool shouldVisitImplicitCode() const { return true; }
 
-  bool VisitCXXBindTemporaryExpr(CXXBindTemporaryExpr *) { return false; }
+  bool VisitCXXBindTemporaryExpr(CXXBindTemporaryExpr *) {
+    foundDestructor = true;
+    return false;
+  }
+  bool VisitMaterializeTemporaryExpr(MaterializeTemporaryExpr *e) {
+    foundLifetime |= cgf.shouldEndTemporaryLifetime(e);
+    return true;
+  }
 
   // Default arguments and initializers aren't children of the expression that
   // evaluates them.
@@ -1212,38 +1225,51 @@ static void hoistAllocaOutOfCleanupScope(CIRGenFunction &cgf, Address addr,
   }
 }
 
+/// Destroy the temporaries that branches created since the cleanup of \p scope
+/// was entered. Inside of a branch, a cleanup of its own (for the finished
+/// parts of an object or for operator delete) runs before the one around the
+/// conditional, but these temporaries are younger than what it destroys. Each
+/// flag is reset, so that the cleanup around the conditional skips them.
+static void destroyConditionalTemporaries(CIRGenFunction &cgf,
+                                          cir::CleanupScopeOp scope,
+                                          size_t firstEntry) {
+  CIRGenBuilderTy &builder = cgf.getBuilder();
+  mlir::Location loc = scope.getLoc();
+  for (size_t i = cgf.deferredConditionalCleanupStack.size(); i > firstEntry;
+       --i) {
+    CIRGenFunction::PendingCleanupEntry entry =
+        cgf.deferredConditionalCleanupStack[i - 1];
+    // If the alloca that backs the address was created inside the body region
+    // of the scope, hoist it out so it dominates the cleanup region.
+    hoistAllocaOutOfCleanupScope(cgf, entry.addr, scope);
+    mlir::Value flag = builder.createLoad(loc, entry.activeFlag);
+    cir::IfOp cleanupGuard = cir::IfOp::create(
+        builder, loc, flag, /*withElseRegion=*/false,
+        [&](mlir::OpBuilder &b, mlir::Location loc) {
+          if (cgf.isInConditionalBranch())
+            builder.createFlagStore(loc, false, entry.activeFlag.getPointer());
+          cgf.emitDestroy(entry.addr, entry.type, entry.destroyer);
+          builder.createYield(loc);
+        });
+    if (entry.conditionalIdentities)
+      cleanupGuard.setAstConditionalCleanupIdentitiesAttr(
+          entry.conditionalIdentities);
+  }
+}
+
 namespace {
-/// Destroys the temporaries that the branches of one outermost conditional
-/// expression created. It is entered before the conditional, so that they are
-/// destroyed after every temporary that was created later and before every one
-/// that was created earlier.
-struct DestroyConditionalTemporaries final : EHScopeStack::Cleanup {
-  explicit DestroyConditionalTemporaries(size_t firstEntry)
+/// Entered before the outermost conditional expression, so that the temporaries
+/// of its branches are destroyed after every temporary that was created later
+/// and before every one that was created earlier. As for every cleanup,
+/// emitCleanupBody destroys them.
+struct ConditionalTemporariesScope final : EHScopeStack::Cleanup {
+  explicit ConditionalTemporariesScope(size_t firstEntry)
       : firstEntry(firstEntry) {}
 
   size_t firstEntry;
 
   void emit(CIRGenFunction &cgf, Flags flags) override {
-    CIRGenBuilderTy &builder = cgf.getBuilder();
-    auto scope = cast<cir::CleanupScopeOp>(
-        builder.getInsertionBlock()->getParentOp());
-    while (cgf.deferredConditionalCleanupStack.size() > firstEntry) {
-      CIRGenFunction::PendingCleanupEntry entry =
-          cgf.deferredConditionalCleanupStack.pop_back_val();
-      // If the alloca that backs the address was created inside the body region
-      // of the scope, hoist it out so it dominates the cleanup region.
-      hoistAllocaOutOfCleanupScope(cgf, entry.addr, scope);
-      mlir::Value flag = builder.createLoad(scope.getLoc(), entry.activeFlag);
-      cir::IfOp cleanupGuard = cir::IfOp::create(
-          builder, scope.getLoc(), flag, /*withElseRegion=*/false,
-          [&](mlir::OpBuilder &b, mlir::Location loc) {
-            cgf.emitDestroy(entry.addr, entry.type, entry.destroyer);
-            builder.createYield(loc);
-          });
-      if (entry.conditionalIdentities)
-        cleanupGuard.setAstConditionalCleanupIdentitiesAttr(
-            entry.conditionalIdentities);
-    }
+    cgf.deferredConditionalCleanupStack.truncate(firstEntry);
   }
 };
 } // namespace
@@ -1252,13 +1278,16 @@ CIRGenFunction::ConditionalEvaluation::ConditionalEvaluation(
     CIRGenFunction &cgf, ArrayRef<const Expr *> branches)
     : cgf(cgf) {
   if (!cgf.isInConditionalBranch()) {
-    hasCleanup = llvm::any_of(branches, [](const Expr *branch) {
-      return !DestructedTemporaryFinder().TraverseStmt(
-          const_cast<Expr *>(branch));
-    });
+    FullExprTemporaryFinder finder(cgf);
+    for (const Expr *branch : branches)
+      if (!finder.TraverseStmt(const_cast<Expr *>(branch)))
+        break;
+    hasCleanup = finder.foundDestructor || finder.foundLifetime;
     if (hasCleanup)
-      cgf.ehStack.pushCleanup<DestroyConditionalTemporaries>(
-          NormalAndEHCleanup, cgf.deferredConditionalCleanupStack.size());
+      cgf.ehStack.pushCleanup<ConditionalTemporariesScope>(
+          finder.foundDestructor ? NormalAndEHCleanup
+                                 : cgf.getLifetimeMarkerKind(),
+          cgf.deferredConditionalCleanupStack.size());
   }
   insertPt = cgf.builder.saveInsertionPoint();
 }
@@ -1269,13 +1298,6 @@ void CIRGenFunction::FullExprCleanupScope::exit(
   exited = true;
 
   cleanups.forceCleanup(valuesToReload);
-
-  // End the temporaries without a destructor.
-  while (cgf.fullExprTemporaries.size() > fullExprTemporariesSize) {
-    cir::AllocaOp alloca =
-        cgf.fullExprTemporaries.pop_back_val().getUnderlyingAllocaOp();
-    cir::LifetimeEndOp::create(cgf.builder, alloca.getLoc(), alloca);
-  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -1395,6 +1417,7 @@ void *EHScopeStack::pushCleanup(CleanupKind kind, size_t size) {
 
   EHCleanupScope *scope = new (buffer)
       EHCleanupScope(isNormalCleanup, isEHCleanup, size, cleanupScope,
+                     cgf->deferredConditionalCleanupStack.size(),
                      innermostNormalCleanup, innermostEHScope);
 
   if (isNormalCleanup)
@@ -1404,7 +1427,7 @@ void *EHScopeStack::pushCleanup(CleanupKind kind, size_t size) {
     innermostEHScope = stable_begin();
 
   if (isLifetimeMarker)
-    cgf->cgm.errorNYI("push lifetime marker cleanup");
+    scope->setLifetimeMarker();
 
   // With Windows -EHa, Invoke llvm.seh.scope.begin() for EHCleanup
   if (cgf->getLangOpts().EHAsynch && isEHCleanup && !isLifetimeMarker &&
@@ -1453,7 +1476,7 @@ bool EHScopeStack::requiresCatchOrCleanup() const {
     if (auto *cleanup = dyn_cast<EHCleanupScope>(&*find(si))) {
       if (cleanup->isLifetimeMarker()) {
         // Skip lifetime markers and continue from the enclosing EH scope
-        assert(!cir::MissingFeatures::emitLifetimeMarkers());
+        si = cleanup->getEnclosingEHScope();
         continue;
       }
     }
@@ -1529,9 +1552,19 @@ void CIRGenFunction::deactivateCleanupBlock(EHScopeStack::stable_iterator c,
 
 static void emitCleanupBody(CIRGenFunction &cgf, EHScopeStack::Cleanup *cleanup,
                             EHScopeStack::Cleanup::Flags flags,
-                            Address activeFlag, mlir::Location loc) {
+                            Address activeFlag, mlir::Location loc,
+                            cir::CleanupScopeOp cleanupScope = nullptr,
+                            size_t firstConditionalTemporary = 0) {
   CIRGenBuilderTy &builder = cgf.getBuilder();
   assert(cgf.haveInsertPoint() && "expected insertion point");
+
+  auto emitActiveCleanup = [&] {
+    if (cleanupScope)
+      destroyConditionalTemporaries(cgf, cleanupScope,
+                                    firstConditionalTemporary);
+    cleanup->emit(cgf, flags);
+    assert(cgf.haveInsertPoint() && "cleanup ended with no insertion point?");
+  };
 
   if (activeFlag.isValid()) {
     mlir::Value isActive = builder.createFlagLoad(loc, activeFlag.getPointer());
@@ -1539,29 +1572,27 @@ static void emitCleanupBody(CIRGenFunction &cgf, EHScopeStack::Cleanup *cleanup,
                       /*withElseRegion=*/false,
                       /*thenBuilder=*/
                       [&](mlir::OpBuilder &, mlir::Location) {
-                        cleanup->emit(cgf, flags);
-                        assert(cgf.haveInsertPoint() &&
-                               "cleanup ended with no insertion point?");
+                        emitActiveCleanup();
                         builder.createYield(loc);
                       });
     return;
   }
 
-  cleanup->emit(cgf, flags);
-  assert(cgf.haveInsertPoint() && "cleanup ended with no insertion point?");
+  emitActiveCleanup();
 }
 
 static void emitCleanup(CIRGenFunction &cgf, cir::CleanupScopeOp cleanupScope,
                         EHScopeStack::Cleanup *cleanup,
-                        EHScopeStack::Cleanup::Flags flags,
-                        Address activeFlag) {
+                        EHScopeStack::Cleanup::Flags flags, Address activeFlag,
+                        size_t firstConditionalTemporary) {
   CIRGenBuilderTy &builder = cgf.getBuilder();
   mlir::Block &block = cleanupScope.getCleanupRegion().back();
 
   mlir::OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToStart(&block);
 
-  emitCleanupBody(cgf, cleanup, flags, activeFlag, cleanupScope.getLoc());
+  emitCleanupBody(cgf, cleanup, flags, activeFlag, cleanupScope.getLoc(),
+                  cleanupScope, firstConditionalTemporary);
 
   mlir::Block &cleanupRegionLastBlock = cleanupScope.getCleanupRegion().back();
   if (cleanupRegionLastBlock.empty() ||
@@ -1577,9 +1608,38 @@ static void emitCleanup(CIRGenFunction &cgf, cir::CleanupScopeOp cleanupScope,
 /// the normal cleanup to be executed even when the cleanup has been
 /// deactivated.
 static bool bodyHasBranchThroughExits(mlir::Region &bodyRegion) {
+  // Whether the loop or switch that a break or continue belongs to is outside.
+  auto leavesBody = [&](mlir::Operation *op) {
+    for (mlir::Region *region = op->getParentRegion(); region != &bodyRegion;
+         region = region->getParentRegion()) {
+      mlir::Operation *parent = region->getParentOp();
+      if (isa<cir::LoopOpInterface>(parent) ||
+          (isa<cir::SwitchOp>(parent) && isa<cir::BreakOp>(op)))
+        return false;
+    }
+    return true;
+  };
   return bodyRegion
       .walk([&](mlir::Operation *op) {
-        if (isa<cir::ReturnOp, cir::GotoOp>(op))
+        if (isa<cir::ReturnOp, cir::CoReturnOp, cir::GotoOp>(op) ||
+            (isa<cir::BreakOp, cir::ContinueOp>(op) && leavesBody(op)))
+          return mlir::WalkResult::interrupt();
+        return mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+/// Whether an exception can leave the region. This includes the operations that
+/// are lowered to calls.
+static bool mayThrow(mlir::Region &region) {
+  return region
+      .walk([](mlir::Operation *op) {
+        auto call = dyn_cast<cir::CallOp>(op);
+        // The address of a thread_local can run its initializer.
+        auto global = dyn_cast<cir::GetGlobalOp>(op);
+        if ((call && !call.getNothrow()) || (global && global.getTls()) ||
+            isa<cir::ThrowOp, cir::ArrayCtor, cir::ArrayDtor,
+                cir::DeleteArrayOp, cir::DynamicCastOp, cir::LocalInitOp>(op))
           return mlir::WalkResult::interrupt();
         return mlir::WalkResult::advance();
       })
@@ -1613,7 +1673,7 @@ void CIRGenFunction::popCleanupBlock(bool forDeactivation) {
   // in the cleanup scope body region branches through the cleanup handler
   // before the entire cleanup scope body has executed. If the cleanup scope
   // body falls through, we don't want to emit normal cleanup code. However,
-  // if the cleanup body region contains early exits (return or goto), we do
+  // if the cleanup body region contains early exits (such as a return), we do
   // need to execute the normal cleanup when the early exit is taken. To handle
   // that case, we guard the cleanup with an "active" flag so that it executes
   // conditionally and set the flag to false when the cleanup body falls
@@ -1706,6 +1766,16 @@ void CIRGenFunction::popCleanupBlock(bool forDeactivation) {
         reinterpret_cast<EHScopeStack::Cleanup *>(cleanupBufferHeap.get());
   }
 
+  // If a lifetime can only end at the end of the body, it needs no scope.
+  // TODO(cir): The regions of cir.await must stay a single block when scopes
+  // are flattened, so an exception doesn't end the lifetime there.
+  mlir::Region &body = cleanupScope.getBodyRegion();
+  const bool isStraightLine =
+      scope.isLifetimeMarker() && !scope.getActiveFlag().isValid() &&
+      body.hasOneBlock() && builder.getInsertionBlock() == &body.front() &&
+      !bodyHasBranchThroughExits(body) &&
+      (!requiresEHCleanup || inAwaitRegion || !mayThrow(body));
+
   EHScopeStack::Cleanup::Flags cleanupFlags;
   if (scope.isNormalCleanup())
     cleanupFlags.setIsNormalCleanupKind();
@@ -1720,9 +1790,27 @@ void CIRGenFunction::popCleanupBlock(bool forDeactivation) {
   // In CIR, the cleanup code is emitted into the cleanup region of the
   // cir.cleanup.scope op. There is no CFG threading needed — the FlattenCFG
   // pass handles lowering the structured cleanup scope.
+  size_t firstConditionalTemporary = scope.getFirstConditionalTemporary();
   scope.markEmitted();
+  if (isStraightLine) {
+    mlir::Block &block = body.front();
+    ehStack.popCleanup();
+    {
+      mlir::OpBuilder::InsertionGuard guard(builder);
+      builder.setInsertionPoint(block.getTerminator());
+      emitCleanupBody(*this, cleanup, cleanupFlags, cleanupActiveFlag,
+                      cleanupScope.getLoc(), cleanupScope,
+                      firstConditionalTemporary);
+    }
+    block.getTerminator()->erase();
+    cleanupScope->getBlock()->getOperations().splice(
+        cleanupScope->getIterator(), block.getOperations());
+    cleanupScope.erase();
+    return;
+  }
   ehStack.popCleanup();
-  emitCleanup(*this, cleanupScope, cleanup, cleanupFlags, cleanupActiveFlag);
+  emitCleanup(*this, cleanupScope, cleanup, cleanupFlags, cleanupActiveFlag,
+              firstConditionalTemporary);
 }
 
 void CIRGenFunction::initLoopConditionCleanupsWithFlag(

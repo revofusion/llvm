@@ -122,9 +122,8 @@ public:
 
   llvm::SmallVector<PendingCleanupEntry> deferredConditionalCleanupStack;
 
-  /// Temporaries without a destructor that the enclosing full-expression has
-  /// to end. Only filled for the Aeneas frontend.
-  llvm::SmallVector<Address> fullExprTemporaries;
+  /// Whether a region of cir.await is being emitted.
+  bool inAwaitRegion = false;
 
   /// Allocation-success branches emitted by CXXNewExpr. Cleanup identities
   /// discovered after EH cleanup emission may only be attached to these exact
@@ -1465,14 +1464,12 @@ public:
     /// initializer, runs its cleanups at its own end.
     llvm::SaveAndRestore<ConditionalEvaluation *> outermostConditional;
     RunCleanupsScope cleanups;
-    size_t fullExprTemporariesSize;
     bool exited = false;
 
   public:
     explicit FullExprCleanupScope(CIRGenFunction &cgf)
         : cgf(cgf), outermostConditional(cgf.outermostConditional, nullptr),
-          cleanups(cgf),
-          fullExprTemporariesSize(cgf.fullExprTemporaries.size()) {}
+          cleanups(cgf) {}
 
     void exit(ArrayRef<mlir::Value *> valuesToReload = {});
 
@@ -1706,6 +1703,21 @@ public:
   LexicalScope *curLexScope = nullptr;
 
   static Destroyer destroyCXXObject;
+
+  /// Ends the lifetime of a temporary without a destructor.
+  static Destroyer endTemporaryLifetime;
+
+  /// Whether \p e creates a temporary without a destructor whose end with the
+  /// full-expression has to be marked. Only for the Aeneas frontend.
+  bool shouldEndTemporaryLifetime(const MaterializeTemporaryExpr *e);
+
+  /// While unwinding, only an enclosing cleanup can still use a temporary
+  /// without a destructor.
+  CleanupKind getLifetimeMarkerKind() const {
+    return CleanupKind(LifetimeMarker | (ehStack.requiresCatchOrCleanup()
+                                             ? NormalAndEHCleanup
+                                             : NormalCleanup));
+  }
 
   void pushEHDestroyIfNeeded(QualType::DestructionKind dtorKind, Address addr,
                              QualType type);
