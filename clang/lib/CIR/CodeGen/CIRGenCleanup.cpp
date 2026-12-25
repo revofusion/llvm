@@ -1225,16 +1225,23 @@ static void hoistAllocaOutOfCleanupScope(CIRGenFunction &cgf, Address addr,
   }
 }
 
+static bool mayThrow(mlir::Region &region);
+
 /// Destroy the temporaries that branches created since the cleanup of \p scope
-/// was entered. Inside of a branch, a cleanup of its own (for the finished
-/// parts of an object or for operator delete) runs before the one around the
-/// conditional, but these temporaries are younger than what it destroys. Each
-/// flag is reset, so that the cleanup around the conditional skips them.
-static void destroyConditionalTemporaries(CIRGenFunction &cgf,
-                                          cir::CleanupScopeOp scope,
-                                          size_t firstEntry) {
+/// was entered, then run \p emitCleanup. If a destructor can throw, the rest
+/// still has to run, so it is the cleanup of a nested scope.
+///
+/// Inside of a branch, a cleanup of its own (for the finished parts of an
+/// object or for operator delete) runs before the one around the conditional,
+/// but these temporaries are younger than what it destroys. Each flag is reset,
+/// so that the cleanup around the conditional skips them.
+static void
+destroyConditionalTemporaries(CIRGenFunction &cgf, cir::CleanupScopeOp scope,
+                              size_t firstEntry,
+                              llvm::function_ref<void()> emitCleanup) {
   CIRGenBuilderTy &builder = cgf.getBuilder();
   mlir::Location loc = scope.getLoc();
+  llvm::SmallVector<cir::CleanupScopeOp> nestedScopes;
   for (size_t i = cgf.deferredConditionalCleanupStack.size(); i > firstEntry;
        --i) {
     CIRGenFunction::PendingCleanupEntry entry =
@@ -1254,6 +1261,26 @@ static void destroyConditionalTemporaries(CIRGenFunction &cgf,
     if (entry.conditionalIdentities)
       cleanupGuard.setAstConditionalCleanupIdentitiesAttr(
           entry.conditionalIdentities);
+
+    if (!cgf.getLangOpts().Exceptions ||
+        !mayThrow(cleanupGuard.getThenRegion()))
+      continue;
+    auto nested = cir::CleanupScopeOp::create(
+        builder, loc, cir::CleanupKind::All,
+        /*bodyBuilder=*/
+        [&](mlir::OpBuilder &, mlir::Location loc) {
+          cleanupGuard->moveBefore(builder.createYield(loc));
+        },
+        /*cleanupBuilder=*/[](mlir::OpBuilder &, mlir::Location) {});
+    nestedScopes.push_back(nested);
+    builder.setInsertionPointToEnd(&nested.getCleanupRegion().back());
+  }
+
+  emitCleanup();
+
+  for (cir::CleanupScopeOp nested : llvm::reverse(nestedScopes)) {
+    builder.createYield(loc);
+    builder.setInsertionPointAfter(nested);
   }
 }
 
@@ -1559,11 +1586,15 @@ static void emitCleanupBody(CIRGenFunction &cgf, EHScopeStack::Cleanup *cleanup,
   assert(cgf.haveInsertPoint() && "expected insertion point");
 
   auto emitActiveCleanup = [&] {
+    auto emit = [&] {
+      cleanup->emit(cgf, flags);
+      assert(cgf.haveInsertPoint() && "cleanup ended with no insertion point?");
+    };
     if (cleanupScope)
       destroyConditionalTemporaries(cgf, cleanupScope,
-                                    firstConditionalTemporary);
-    cleanup->emit(cgf, flags);
-    assert(cgf.haveInsertPoint() && "cleanup ended with no insertion point?");
+                                    firstConditionalTemporary, emit);
+    else
+      emit();
   };
 
   if (activeFlag.isValid()) {
@@ -1638,8 +1669,8 @@ static bool mayThrow(mlir::Region &region) {
         // The address of a thread_local can run its initializer.
         auto global = dyn_cast<cir::GetGlobalOp>(op);
         if ((call && !call.getNothrow()) || (global && global.getTls()) ||
-            isa<cir::ThrowOp, cir::ArrayCtor, cir::ArrayDtor,
-                cir::DeleteArrayOp, cir::DynamicCastOp, cir::LocalInitOp>(op))
+            isa<cir::ThrowOp, cir::ArrayCtor, cir::DeleteArrayOp,
+                cir::DynamicCastOp, cir::LocalInitOp>(op))
           return mlir::WalkResult::interrupt();
         return mlir::WalkResult::advance();
       })

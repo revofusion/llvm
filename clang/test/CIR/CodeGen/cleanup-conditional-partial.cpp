@@ -91,3 +91,35 @@ int trivial_branch(bool c) { return c ? ref(5) : 0; }
 // META: %[[IS_ACTIVE:.*]] = cir.load {{.*}} %[[ACTIVE]]
 // META: cir.if %[[IS_ACTIVE]] {
 // META:   cir.lifetime.end %[[TMP]]
+
+struct Throwing {
+  Throwing(int);
+  ~Throwing() noexcept(false);
+};
+int get(const Throwing &);
+
+// If the destructor of the second temporary throws, the first is still
+// destroyed.
+int throwing(bool c) { return c ? get(Throwing(1)) + get(Throwing(2)) : 0; }
+// CIR-LABEL: cir.func {{.*}} @_Z8throwingb
+// CIR-DAG: %[[FIRST:.*]] = cir.alloca "ref.tmp0" {{.*}}!rec_Throwing
+// CIR-DAG: %[[SECOND:.*]] = cir.alloca "ref.tmp1" {{.*}}!rec_Throwing
+// CIR: } cleanup all {
+// CIR:   cir.cleanup.scope {
+// CIR:     cir.if
+// CIR:       cir.call @_ZN8ThrowingD1Ev(%[[SECOND]])
+// CIR:   } cleanup all {
+// CIR:     cir.if
+// CIR:       cir.call @_ZN8ThrowingD1Ev(%[[FIRST]])
+
+// The finished member too, if a return leaves the object.
+int throwing_member(bool c) {
+  return c ? use(A{T(1), get(Throwing(2)) + ({ if (c) return 3; 4; })}) : 0;
+}
+// CIR-LABEL: cir.func {{.*}} @_Z15throwing_memberb
+// CIR: %[[TMP:.*]] = cir.alloca "ref.tmp1" {{.*}}!rec_Throwing
+// CIR:   cir.cleanup.scope {
+// CIR:     cir.if
+// CIR:       cir.call @_ZN8ThrowingD1Ev(%[[TMP]])
+// CIR:   } cleanup all {
+// CIR:     cir.call @_ZN1TD1Ev
