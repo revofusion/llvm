@@ -684,6 +684,9 @@ UnionType::getTypeSizeInBits(const mlir::DataLayout &dataLayout,
 uint64_t
 UnionType::getABIAlignment(const ::mlir::DataLayout &dataLayout,
                            ::mlir::DataLayoutEntryListRef params) const {
+  // A packed union is lowered to a packed LLVM structure.
+  if (getPacked())
+    return 1;
   mlir::Type storage = getUnionStorageType(dataLayout);
   if (!storage)
     return getPadding() ? dataLayout.getTypeABIAlignment(getPadding()) : 1;
