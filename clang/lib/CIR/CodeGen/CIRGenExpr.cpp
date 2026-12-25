@@ -127,12 +127,12 @@ Address CIRGenFunction::emitAddrOfFieldStorage(Address base,
   // Union fields retain their declared types in distinct CIR schema entries,
   // even though their physical storage overlaps.
   mlir::Type fieldType = convertTypeForMem(field->getType());
-  auto fieldPtr = cir::PointerType::get(fieldType);
+  auto fieldPtr = cir::PointerType::get(fieldType, base.getAddressSpace());
   bool needsBitcast = false;
 
   if (!rec->isUnion() && field->isPotentiallyOverlapping()) {
     mlir::Type memberType = layout.getCIRType().getMembers()[idx];
-    fieldPtr = cir::PointerType::get(memberType);
+    fieldPtr = cir::PointerType::get(memberType, base.getAddressSpace());
     needsBitcast = true;
   }
 
@@ -147,7 +147,8 @@ Address CIRGenFunction::emitAddrOfFieldStorage(Address base,
   // subobject type. Cast to the complete object pointer type expected by
   // callers (analogous to OG's opaque pointer behavior).
   if (needsBitcast)
-    addr = builder.createPtrBitcast(addr, fieldType);
+    addr = builder.createBitcast(
+        addr, cir::PointerType::get(fieldType, base.getAddressSpace()));
 
   CharUnits offset = CharUnits::fromQuantity(
       layout.getCIRType().getElementOffset(cgm.getDataLayout().layout, idx));
@@ -208,9 +209,12 @@ Address CIRGenFunction::emitPointerWithAlignment(const Expr *expr,
         mlir::Value sourcePointer = addr.getPointer();
         addr = getBuilder().createElementBitCast(getLoc(expr->getSourceRange()),
                                                  addr, eltTy);
+        if (ce->getCastKind() == CK_AddressSpaceConversion)
+          addr = Address(performAddrSpaceCast(addr.getPointer(),
+                                              convertType(expr->getType())),
+                         eltTy, addr.getAlignment());
         if (addr.getPointer() != sourcePointer)
           cgm.setCastExprMetadata(addr.getPointer().getDefiningOp(), ce);
-        assert(!cir::MissingFeatures::addressSpace());
 
         return addr;
       }
@@ -625,7 +629,8 @@ Address CIRGenFunction::getAddrOfBitFieldStorage(LValue base,
                                                  unsigned index) {
   mlir::Location loc =
       getFieldLocationWithIdentity(*this, getLoc(field->getLocation()), field);
-  cir::PointerType fieldPtr = cir::PointerType::get(fieldType);
+  cir::PointerType fieldPtr =
+      cir::PointerType::get(fieldType, base.getAddress().getAddressSpace());
   auto rec = cast<cir::RecordType>(base.getAddress().getElementType());
   cir::GetMemberOp sea = getBuilder().createGetMember(
       loc, fieldPtr, base.getPointer(), field->getName(), index);
