@@ -1199,8 +1199,9 @@ ArrayType::getABIAlignment(const ::mlir::DataLayout &dataLayout,
 llvm::TypeSize cir::VectorType::getTypeSizeInBits(
     const ::mlir::DataLayout &dataLayout,
     ::mlir::DataLayoutEntryListRef params) const {
-  return llvm::TypeSize::getFixed(
-      getSize() * dataLayout.getTypeSizeInBits(getElementType()));
+  // A vector of three elements occupies as much memory as one of four.
+  return llvm::TypeSize::getFixed(llvm::PowerOf2Ceil(
+      getSize() * dataLayout.getTypeSizeInBits(getElementType())));
 }
 
 uint64_t

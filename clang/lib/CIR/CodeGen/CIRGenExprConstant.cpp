@@ -1983,6 +1983,22 @@ mlir::Attribute ConstantEmitter::emitForMemory(CIRGenModule &cgm,
     cgm.errorNYI("emitForMemory: zero-extend HLSL bool vectors");
   }
 
+  // Everywhere else a bool vector is stored as an integer with one bit for each
+  // element.
+  if (destType->isPackedVectorBoolType(cgm.getASTContext())) {
+    auto memTy =
+        mlir::cast<cir::IntType>(cgm.getTypes().convertTypeForMem(destType));
+    llvm::APInt bits(memTy.getWidth(), 0);
+    if (auto vec = mlir::dyn_cast<cir::ConstVectorAttr>(c)) {
+      for (auto [i, elt] : llvm::enumerate(vec.getElts()))
+        if (auto b = mlir::dyn_cast<cir::BoolAttr>(elt); b && b.getValue())
+          bits.setBit(i);
+    } else if (!mlir::isa<cir::ZeroAttr>(c)) {
+      cgm.errorNYI("emitForMemory: bool vector constant");
+    }
+    return cir::IntAttr::get(memTy, bits);
+  }
+
   if (destType->isBitIntType()) {
     cgm.errorNYI("emitForMemory: _BitInt type");
   }
