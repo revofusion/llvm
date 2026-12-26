@@ -3941,9 +3941,11 @@ foldUnaryBitOp(mlir::Attribute inputAttr,
   if (!input)
     return nullptr;
 
+  // Keep the operation if its result is poison: it's undefined in the source,
+  // and a constant no longer says why.
   llvm::APInt inputValue = input.getValue();
   if (poisonZero && inputValue.isZero())
-    return cir::PoisonAttr::get(input.getType());
+    return nullptr;
 
   llvm::APInt resultValue = func(inputValue);
   return IntAttr::get(input.getType(), resultValue);

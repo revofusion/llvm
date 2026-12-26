@@ -31,7 +31,8 @@ module {
     cir.return %1 : !u32i
   }
   // CHECK-LABEL: @fold_clz_zero_poison
-  // CHECK-NEXT:    %[[R:.+]] = cir.const #cir.poison : !u32i
+  // CHECK-NEXT:    %[[Z:.+]] = cir.const #cir.int<0> : !u32i
+  // CHECK-NEXT:    %[[R:.+]] = cir.clz %[[Z]] poison_zero : !u32i
   // CHECK-NEXT:    cir.return %[[R]] : !u32i
   // CHECK-NEXT:  }
 
@@ -61,7 +62,8 @@ module {
     cir.return %1 : !u32i
   }
   // CHECK-LABEL: @fold_ctz_zero_poison
-  // CHECK-NEXT:    %[[R:.+]] = cir.const #cir.poison : !u32i
+  // CHECK-NEXT:    %[[Z:.+]] = cir.const #cir.int<0> : !u32i
+  // CHECK-NEXT:    %[[R:.+]] = cir.ctz %[[Z]] poison_zero : !u32i
   // CHECK-NEXT:    cir.return %[[R]] : !u32i
   // CHECK-NEXT:  }
 
