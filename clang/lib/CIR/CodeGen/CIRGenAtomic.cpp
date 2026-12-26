@@ -1053,8 +1053,9 @@ getEffectiveAtomicMemOrder(cir::MemOrder oriOrder, bool isStore, bool isLoad,
 }
 
 static void emitAtomicExprWithDynamicMemOrder(
-    CIRGenFunction &cgf, mlir::Value order, bool isStore, bool isLoad,
-    bool isFence, llvm::function_ref<void(cir::MemOrder)> emitAtomicOpFn) {
+    CIRGenFunction &cgf, mlir::Location switchLoc, mlir::Value order,
+    bool isStore, bool isLoad, bool isFence,
+    llvm::function_ref<void(cir::MemOrder)> emitAtomicOpFn) {
   if (!order)
     return;
   // The memory order is not known at compile-time.  The atomic operations
@@ -1063,7 +1064,7 @@ static void emitAtomicExprWithDynamicMemOrder(
   // compile-time value.
   CIRGenBuilderTy &builder = cgf.getBuilder();
   cir::SwitchOp::create(
-      builder, order.getLoc(), order,
+      builder, switchLoc, order,
       [&](mlir::OpBuilder &, mlir::Location loc, mlir::OperationState &) {
         mlir::Block *switchBlock = builder.getBlock();
 
@@ -1113,7 +1114,8 @@ static void emitAtomicExprWithDynamicMemOrder(
 }
 
 void CIRGenFunction::emitAtomicExprWithMemOrder(
-    const Expr *memOrder, bool isStore, bool isLoad, bool isFence,
+    mlir::Location loc, const Expr *memOrder, bool isStore, bool isLoad,
+    bool isFence,
     llvm::function_ref<void(cir::MemOrder)> emitAtomicOpFn) {
   // Emit the memory order operand, and try to evaluate it as a constant.
   Expr::EvalResult eval;
@@ -1131,10 +1133,11 @@ void CIRGenFunction::emitAtomicExprWithMemOrder(
   }
 
   // Otherwise, handle variable memory ordering. Emit `SwitchOp` to convert
-  // dynamic value to static value.
+  // dynamic value to static value. It is part of the operation, not of the
+  // memory order operand, so it has the location of the operation.
   mlir::Value dynOrder = emitScalarExpr(memOrder);
-  emitAtomicExprWithDynamicMemOrder(*this, dynOrder, isStore, isLoad, isFence,
-                                    emitAtomicOpFn);
+  emitAtomicExprWithDynamicMemOrder(*this, loc, dynOrder, isStore, isLoad,
+                                    isFence, emitAtomicOpFn);
 }
 
 RValue CIRGenFunction::emitAtomicExpr(AtomicExpr *e) {
@@ -1373,7 +1376,8 @@ RValue CIRGenFunction::emitAtomicExpr(AtomicExpr *e) {
     emitAtomicOp(*this, e, dest, ptr, val1, val2, isWeakExpr, orderFailExpr,
                  size, memOrder, scopeConst, scope);
   };
-  emitAtomicExprWithMemOrder(e->getOrder(), isStore, isLoad, /*isFence*/ false,
+  emitAtomicExprWithMemOrder(getLoc(e->getSourceRange()), e->getOrder(),
+                             isStore, isLoad, /*isFence*/ false,
                              emitAtomicOpCallBackFn);
 
   if (resultTy->isVoidType())

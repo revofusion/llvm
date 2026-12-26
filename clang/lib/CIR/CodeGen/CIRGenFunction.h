@@ -1871,8 +1871,8 @@ public:
   void emitAtomicStore(RValue rvalue, LValue dest, cir::MemOrder order,
                        bool isVolatile, bool isInit);
   void emitAtomicExprWithMemOrder(
-      const Expr *memOrder, bool isStore, bool isLoad, bool isFence,
-      llvm::function_ref<void(cir::MemOrder)> emitAtomicOp);
+      mlir::Location loc, const Expr *memOrder, bool isStore, bool isLoad,
+      bool isFence, llvm::function_ref<void(cir::MemOrder)> emitAtomicOp);
 
   mlir::LogicalResult emitAttributedStmt(const AttributedStmt &s,
                                          bool useCurrentScope);
