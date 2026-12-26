@@ -24,14 +24,9 @@ void test_sized_delete(SizedDelete *x) {
 // CIR:   %[[NULL:.*]] = cir.const #cir.ptr<null> : !cir.ptr<!rec_SizedDelete>
 // CIR:   %[[NOT_NULL:.*]] = cir.cmp ne %[[X]], %[[NULL]] : !cir.ptr<!rec_SizedDelete>
 // CIR:   cir.if %[[NOT_NULL]] {
-// CIR:     cir.cleanup.scope {
-// CIR:       cir.yield
-// CIR:     } cleanup normal {
-// CIR:       %[[X_CAST:.*]] = cir.cast bitcast %[[X]] : !cir.ptr<!rec_SizedDelete> -> !cir.ptr<!void>
-// CIR:       %[[OBJ_SIZE:.*]] = cir.const #cir.int<4> : !u64i
-// CIR:       cir.call @_ZN11SizedDeletedlEPvm(%[[X_CAST]], %[[OBJ_SIZE]]) nothrow : (!cir.ptr<!void> {llvm.noundef}, !u64i {llvm.noundef}) -> ()
-// CIR:       cir.yield
-// CIR:     }
+// CIR:     %[[X_CAST:.*]] = cir.cast bitcast %[[X]] : !cir.ptr<!rec_SizedDelete> -> !cir.ptr<!void>
+// CIR:     %[[OBJ_SIZE:.*]] = cir.const #cir.int<4> : !u64i
+// CIR:     cir.call @_ZN11SizedDeletedlEPvm(%[[X_CAST]], %[[OBJ_SIZE]]) nothrow : (!cir.ptr<!void> {llvm.noundef}, !u64i {llvm.noundef}) -> ()
 // CIR:   }
 
 // LLVM: define dso_local void @_Z17test_sized_deleteP11SizedDelete
@@ -39,15 +34,7 @@ void test_sized_delete(SizedDelete *x) {
 // LLVM:   %[[NOT_NULL:.*]] = icmp ne ptr %[[X]], null
 // LLVM:   br i1 %[[NOT_NULL]], label %[[DELETE_NOTNULL:.*]], label %[[DELETE_END:.*]]
 // LLVM: [[DELETE_NOTNULL]]:
-// LLVM:   br label %[[ENTER_CLEANUP_SCOPE:.*]]
-// LLVM: [[ENTER_CLEANUP_SCOPE]]:
-// LLVM:   br label %[[NORMAL_CLEANUP:.*]]
-// LLVM: [[NORMAL_CLEANUP]]:
 // LLVM:   call void @_ZN11SizedDeletedlEPvm(ptr noundef %[[X]], i64 noundef 4)
-// LLVM:   br label %[[EXIT_CLEANUP:.*]]
-// LLVM: [[EXIT_CLEANUP]]:
-// LLVM:   br label %[[EXIT_CLEANUP_SCOPE:.*]]
-// LLVM: [[EXIT_CLEANUP_SCOPE]]:
 // LLVM:   br label %[[DELETE_END]]
 // LLVM: [[DELETE_END]]:
 // LLVM:   ret void
@@ -87,15 +74,10 @@ Container::~Container() { delete contents; }
 // CIR:   %[[NULL:.*]] = cir.const #cir.ptr<null> : !cir.ptr<!rec_Contents>
 // CIR:   %[[NOT_NULL:.*]] = cir.cmp ne %[[CONTENTS_PTR]], %[[NULL]] : !cir.ptr<!rec_Contents>
 // CIR:   cir.if %[[NOT_NULL]] {
-// CIR:     cir.cleanup.scope {
-// CIR:       cir.call @_ZN8ContentsD2Ev(%[[CONTENTS_PTR]]) nothrow : (!cir.ptr<!rec_Contents> {{.*}}) -> ()
-// CIR:       cir.yield
-// CIR:     } cleanup normal {
-// CIR:       %[[CONTENTS_CAST:.*]] = cir.cast bitcast %[[CONTENTS_PTR]] : !cir.ptr<!rec_Contents> -> !cir.ptr<!void>
-// CIR:       %[[OBJ_SIZE:.*]] = cir.const #cir.int<1> : !u64i
-// CIR:       cir.call @_ZdlPvm(%[[CONTENTS_CAST]], %[[OBJ_SIZE]]) nothrow {builtin} : (!cir.ptr<!void> {{.*}}, !u64i {{.*}}) -> ()
-// CIR:       cir.yield
-// CIR:     }
+// CIR:     cir.call @_ZN8ContentsD2Ev(%[[CONTENTS_PTR]]) nothrow : (!cir.ptr<!rec_Contents> {{.*}}) -> ()
+// CIR:     %[[CONTENTS_CAST:.*]] = cir.cast bitcast %[[CONTENTS_PTR]] : !cir.ptr<!rec_Contents> -> !cir.ptr<!void>
+// CIR:     %[[OBJ_SIZE:.*]] = cir.const #cir.int<1> : !u64i
+// CIR:     cir.call @_ZdlPvm(%[[CONTENTS_CAST]], %[[OBJ_SIZE]]) nothrow {builtin} : (!cir.ptr<!void> {{.*}}, !u64i {{.*}}) -> ()
 // CIR:   }
 
 // LLVM: define dso_local void @_ZN9ContainerD2Ev
@@ -105,16 +87,8 @@ Container::~Container() { delete contents; }
 // LLVM:   %[[NOT_NULL:.*]] = icmp ne ptr %[[CONTENTS_PTR]], null
 // LLVM:   br i1 %[[NOT_NULL]], label %[[DELETE_NOTNULL:.*]], label %[[DELETE_END:.*]]
 // LLVM: [[DELETE_NOTNULL]]:
-// LLVM:   br label %[[ENTER_CLEANUP_SCOPE:.*]]
-// LLVM: [[ENTER_CLEANUP_SCOPE]]:
 // LLVM:   call void @_ZN8ContentsD2Ev(ptr noundef nonnull align 1 dereferenceable(1) %[[CONTENTS_PTR]])
-// LLVM:   br label %[[NORMAL_CLEANUP:.*]]
-// LLVM: [[NORMAL_CLEANUP]]:
 // LLVM:   call void @_ZdlPvm(ptr noundef %[[CONTENTS_PTR]], i64 noundef 1)
-// LLVM:   br label %[[EXIT_CLEANUP:.*]]
-// LLVM: [[EXIT_CLEANUP]]:
-// LLVM:   br label %[[EXIT_CLEANUP_SCOPE:.*]]
-// LLVM: [[EXIT_CLEANUP_SCOPE]]:
 // LLVM:   br label %[[DELETE_END]]
 // LLVM: [[DELETE_END]]:
 // LLVM:   ret void

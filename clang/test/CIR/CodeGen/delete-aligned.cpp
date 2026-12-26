@@ -24,15 +24,10 @@ void a2(A *p) { delete p; }
 // CIR:   %[[NULL:.*]] = cir.const #cir.ptr<null>
 // CIR:   %[[NOT_NULL:.*]] = cir.cmp ne %[[P]], %[[NULL]]
 // CIR:   cir.if %[[NOT_NULL]] {
-// CIR:     cir.cleanup.scope {
-// CIR:       cir.yield
-// CIR:     } cleanup normal {
-// CIR:       %[[P_CAST:.*]] = cir.cast bitcast %[[P]] : !cir.ptr<!rec_A> -> !cir.ptr<!void>
-// CIR:       %[[OBJ_SIZE:.*]] = cir.const #cir.int<512> : !u64i
-// CIR:       %[[ALIGNMENT:.*]] = cir.const #cir.int<32> : !u64i
-// CIR:       cir.call @_ZdlPvmSt11align_val_t(%[[P_CAST]], %[[OBJ_SIZE]], %[[ALIGNMENT]])
-// CIR:       cir.yield
-// CIR:     }
+// CIR:     %[[P_CAST:.*]] = cir.cast bitcast %[[P]] : !cir.ptr<!rec_A> -> !cir.ptr<!void>
+// CIR:     %[[OBJ_SIZE:.*]] = cir.const #cir.int<512> : !u64i
+// CIR:     %[[ALIGNMENT:.*]] = cir.const #cir.int<32> : !u64i
+// CIR:     cir.call @_ZdlPvmSt11align_val_t(%[[P_CAST]], %[[OBJ_SIZE]], %[[ALIGNMENT]])
 // CIR:   }
 
 // LLVM: define {{.*}} void @_Z2a2P1A
@@ -71,14 +66,9 @@ void b2(B *p) { delete p; }
 // CIR:   %[[NULL:.*]] = cir.const #cir.ptr<null>
 // CIR:   %[[NOT_NULL:.*]] = cir.cmp ne %[[P]], %[[NULL]]
 // CIR:   cir.if %[[NOT_NULL]] {
-// CIR:     cir.cleanup.scope {
-// CIR:       cir.yield
-// CIR:     } cleanup normal {
-// CIR:       %[[P_CAST:.*]] = cir.cast bitcast %[[P]] : !cir.ptr<!rec_B> -> !cir.ptr<!void>
-// CIR:       %[[ALIGNMENT:.*]] = cir.const #cir.int<32> : !u64i
-// CIR:       cir.call @_ZN1BdlEPvSt11align_val_t(%[[P_CAST]], %[[ALIGNMENT]])
-// CIR:       cir.yield
-// CIR:     }
+// CIR:     %[[P_CAST:.*]] = cir.cast bitcast %[[P]] : !cir.ptr<!rec_B> -> !cir.ptr<!void>
+// CIR:     %[[ALIGNMENT:.*]] = cir.const #cir.int<32> : !u64i
+// CIR:     cir.call @_ZN1BdlEPvSt11align_val_t(%[[P_CAST]], %[[ALIGNMENT]])
 // CIR:   }
 
 // LLVM: define {{.*}} void @_Z2b2P1B

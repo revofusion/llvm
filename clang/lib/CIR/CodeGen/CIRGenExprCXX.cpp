@@ -1536,25 +1536,28 @@ static void emitObjectDelete(CIRGenFunction &cgf, const CXXDeleteExpr *de,
     }
   }
 
-  // Make sure that we call delete even if the dtor throws.
-  // This doesn't have to a conditional cleanup because we're going
-  // to pop it off in a second.
-  cgf.ehStack.pushCleanup<CallObjectDelete>(
-      NormalAndEHCleanup, ptr.getPointer(), operatorDelete, elementType);
-
   if (dtor) {
+    // Make sure that we call delete even if the dtor throws.
+    // This doesn't have to a conditional cleanup because we're going
+    // to pop it off in a second.
+    cgf.ehStack.pushCleanup<CallObjectDelete>(EHCleanup, ptr.getPointer(),
+                                              operatorDelete, elementType);
     cgf.emitCXXDestructorCall(dtor, Dtor_Complete,
                               /*ForVirtualBase=*/false,
                               /*Delegating=*/false, ptr, elementType);
+    cgf.popCleanupBlock();
   } else if (elementType.getObjCLifetime()) {
     assert(!cir::MissingFeatures::objCLifetime());
     cgf.cgm.errorNYI(de->getSourceRange(), "emitObjectDelete: ObjCLifetime");
   }
 
-  cgf.popCleanupBlock();
+  // The normal path isn't a cleanup, so the call has the location of the
+  // expression.
+  cgf.emitDeleteCall(operatorDelete, ptr.getPointer(), elementType);
 }
 
 void CIRGenFunction::emitCXXDeleteExpr(const CXXDeleteExpr *e) {
+  SourceLocRAIIObject sourceLoc{*this, getLoc(e->getSourceRange())};
   const Expr *arg = e->getArgument();
   Address ptr = emitPointerWithAlignment(arg);
 
@@ -1718,6 +1721,8 @@ void CIRGenFunction::attachConditionalTemporaryCleanupIdentities() {
 
 
 mlir::Value CIRGenFunction::emitCXXNewExpr(const CXXNewExpr *e) {
+  SourceLocRAIIObject sourceLoc{*this, getLoc(e->getSourceRange())};
+
   // The element type being allocated.
   QualType allocType = getContext().getBaseElementType(e->getAllocatedType());
 
