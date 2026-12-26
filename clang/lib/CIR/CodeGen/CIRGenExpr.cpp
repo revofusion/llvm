@@ -711,8 +711,13 @@ LValue CIRGenFunction::emitLValueForField(LValue base, const FieldDecl *field) {
     LValue refLVal = makeAddrLValue(addr, fieldType, fieldBaseInfo);
     if (recordCVR & Qualifiers::Volatile)
       refLVal.getQuals().addVolatile();
-    addr = emitLoadOfReference(refLVal, getLoc(field->getSourceRange()),
-                               &fieldBaseInfo);
+    // The load of a captured reference has the place of the use, because an
+    // implicit capture is declared at its first use.
+    const auto *classDecl = dyn_cast<CXXRecordDecl>(rec);
+    mlir::Location loc = classDecl && classDecl->isLambda() && currSrcLoc
+                             ? *currSrcLoc
+                             : getLoc(field->getSourceRange());
+    addr = emitLoadOfReference(refLVal, loc, &fieldBaseInfo);
 
     // Qualifiers on the struct don't apply to the referencee.
     recordCVR = 0;
@@ -1028,7 +1033,8 @@ static cir::FuncOp emitFunctionDeclPointer(CIRGenModule &cgm, GlobalDecl gd) {
 }
 
 static LValue emitCapturedFieldLValue(CIRGenFunction &cgf, const FieldDecl *fd,
-                                      mlir::Value thisValue) {
+                                      mlir::Value thisValue, const Expr *e) {
+  CIRGenFunction::SourceLocRAIIObject loc{cgf, cgf.getLoc(e->getSourceRange())};
   return cgf.emitLValueForLambdaField(fd, thisValue);
 }
 
@@ -1188,7 +1194,7 @@ LValue CIRGenFunction::emitDeclRefLValue(const DeclRefExpr *e) {
     if (e->refersToEnclosingVariableOrCapture()) {
       vd = vd->getCanonicalDecl();
       if (FieldDecl *fd = lambdaCaptureFields.lookup(vd))
-        return emitCapturedFieldLValue(*this, fd, cxxabiThisValue);
+        return emitCapturedFieldLValue(*this, fd, cxxabiThisValue, e);
       assert(!cir::MissingFeatures::cgCapturedStmtInfo());
       assert(!cir::MissingFeatures::openMP());
     }
@@ -1269,7 +1275,7 @@ LValue CIRGenFunction::emitDeclRefLValue(const DeclRefExpr *e) {
   if (const auto *bd = dyn_cast<BindingDecl>(nd)) {
     if (e->refersToEnclosingVariableOrCapture()) {
       FieldDecl *fd = lambdaCaptureFields.lookup(bd);
-      return emitCapturedFieldLValue(*this, fd, cxxabiThisValue);
+      return emitCapturedFieldLValue(*this, fd, cxxabiThisValue, e);
     }
     return emitLValue(bd->getBinding());
   }
