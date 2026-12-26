@@ -134,14 +134,14 @@ public:
                      Expr *exprToVisit, ArrayRef<Expr *> args,
                      Expr *arrayFiller);
 
-  void emitFinalDestCopy(QualType type, RValue src);
+  void emitFinalDestCopy(mlir::Location loc, QualType type, RValue src);
 
   /// Perform the final copy to DestPtr, if desired.
-  void emitFinalDestCopy(QualType type, const LValue &src,
+  void emitFinalDestCopy(mlir::Location loc, QualType type, const LValue &src,
                          CIRGenFunction::ExprValueKind srcValueKind =
                              CIRGenFunction::EVK_NonRValue);
 
-  void emitCopy(QualType type, const AggValueSlot &dest,
+  void emitCopy(mlir::Location loc, QualType type, const AggValueSlot &dest,
                 const AggValueSlot &src);
 
   void emitInitializationToLValue(Expr *e, LValue lv);
@@ -198,7 +198,7 @@ public:
     cgf.emitAggExpr(e->getRHS(), lhsSlot);
 
     // Copy into the destination if the assignment isn't ignored.
-    emitFinalDestCopy(e->getType(), lhs);
+    emitFinalDestCopy(cgf.getLoc(e->getSourceRange()), e->getType(), lhs);
 
     if (!dest.isIgnored() && !dest.isExternallyDestructed() &&
         e->getType().isDestructedType() == QualType::DK_nontrivial_c_struct)
@@ -409,7 +409,7 @@ public:
       Address valueAddress =
           cgf.getBuilder().createGetMember(loc, atomicSlot.getAddress(), "", 0);
       emitFinalDestCopy(
-          valueType,
+          loc, valueType,
           RValue::getAggregate(valueAddress, atomicSlot.isVolatile()));
       break;
     }
@@ -777,13 +777,13 @@ public:
     LValue tmpLValue = cgf.makeAddrLValue(tmpAddr, e->getType());
 
     // Copy the aggregate value from temporary to destination.
-    emitFinalDestCopy(e->getType(), tmpLValue);
+    emitFinalDestCopy(cgf.getLoc(e->getSourceRange()), e->getType(), tmpLValue);
   }
 
   void VisitCXXThrowExpr(const CXXThrowExpr *e) { cgf.emitCXXThrowExpr(e); }
   void VisitAtomicExpr(AtomicExpr *e) {
     RValue result = cgf.emitAtomicExpr(e);
-    emitFinalDestCopy(e->getType(), result);
+    emitFinalDestCopy(cgf.getLoc(e->getSourceRange()), e->getType(), result);
   }
 };
 
@@ -817,7 +817,7 @@ void AggExprEmitter::emitAggLoadOfLValue(const Expr *e) {
   // If the type of the l-value is atomic, then do an atomic load.
   assert(!cir::MissingFeatures::opLoadStoreAtomic());
 
-  emitFinalDestCopy(e->getType(), lv);
+  emitFinalDestCopy(cgf.getLoc(e->getSourceRange()), e->getType(), lv);
 }
 
 void AggExprEmitter::VisitCompoundLiteralExpr(CompoundLiteralExpr *e) {
@@ -1023,15 +1023,16 @@ void AggExprEmitter::emitArrayInit(Address destPtr, cir::ArrayType arrayTy,
 }
 
 /// EmitFinalDestCopy - Perform the final copy to DestPtr, if desired.
-void AggExprEmitter::emitFinalDestCopy(QualType type, RValue src) {
+void AggExprEmitter::emitFinalDestCopy(mlir::Location loc, QualType type,
+                                       RValue src) {
   assert(src.isAggregate() && "value must be aggregate value!");
   LValue srcLV = cgf.makeAddrLValue(src.getAggregateAddress(), type);
-  emitFinalDestCopy(type, srcLV, CIRGenFunction::EVK_RValue);
+  emitFinalDestCopy(loc, type, srcLV, CIRGenFunction::EVK_RValue);
 }
 
 /// Perform the final copy to destPtr, if desired.
 void AggExprEmitter::emitFinalDestCopy(
-    QualType type, const LValue &src,
+    mlir::Location loc, QualType type, const LValue &src,
     CIRGenFunction::ExprValueKind srcValueKind) {
   // If dest is ignored, then we're evaluating an aggregate expression
   // in a context that doesn't care about the result.  Note that loads
@@ -1057,14 +1058,15 @@ void AggExprEmitter::emitFinalDestCopy(
   AggValueSlot srcAgg = AggValueSlot::forLValue(src, AggValueSlot::IsDestructed,
                                                 AggValueSlot::IsAliased,
                                                 AggValueSlot::MayOverlap);
-  emitCopy(type, dest, srcAgg);
+  emitCopy(loc, type, dest, srcAgg);
 }
 
 /// Perform a copy from the source into the destination.
 ///
 /// \param type - the type of the aggregate being copied; qualifiers are
 ///   ignored
-void AggExprEmitter::emitCopy(QualType type, const AggValueSlot &dest,
+void AggExprEmitter::emitCopy(mlir::Location loc, QualType type,
+                              const AggValueSlot &dest,
                               const AggValueSlot &src) {
   assert(!cir::MissingFeatures::aggValueSlotGC());
 
@@ -1074,7 +1076,7 @@ void AggExprEmitter::emitCopy(QualType type, const AggValueSlot &dest,
   LValue destLV = cgf.makeAddrLValue(dest.getAddress(), type);
   LValue srcLV = cgf.makeAddrLValue(src.getAddress(), type);
   assert(!cir::MissingFeatures::aggValueSlotVolatile());
-  cgf.emitAggregateCopy(destLV, srcLV, type, dest.mayOverlap(),
+  cgf.emitAggregateCopy(loc, destLV, srcLV, type, dest.mayOverlap(),
                         dest.isVolatile() || src.isVolatile());
 }
 
@@ -1433,7 +1435,8 @@ void CIRGenFunction::emitAggExpr(const Expr *e, AggValueSlot slot) {
   AggExprEmitter(*this, slot).Visit(const_cast<Expr *>(e));
 }
 
-void CIRGenFunction::emitAggregateCopy(LValue dest, LValue src, QualType ty,
+void CIRGenFunction::emitAggregateCopy(mlir::Location loc, LValue dest,
+                                       LValue src, QualType ty,
                                        AggValueSlot::Overlap_t mayOverlap,
                                        bool isVolatile,
                                        bool preserveReplacementSchema) {
@@ -1497,8 +1500,8 @@ void CIRGenFunction::emitAggregateCopy(LValue dest, LValue src, QualType ty,
   // i8* since memcpy operates on bytes. We don't need that in CIR because
   // cir.copy will operate on any CIR pointer that points to a sized type.
   cir::CopyOp copy =
-      builder.createCopy(destPtr.getPointer(), srcPtr.getPointer(), isVolatile,
-                         skipTailPadding);
+      builder.createCopy(loc, destPtr.getPointer(), srcPtr.getPointer(),
+                         isVolatile, skipTailPadding);
   if (preserveReplacementSchema)
     cgm.setAggregateCopyMetadata(copy.getOperation(), dest.getType(),
                                  src.getType(), ty);

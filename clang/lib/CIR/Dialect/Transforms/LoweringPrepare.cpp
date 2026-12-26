@@ -2393,7 +2393,7 @@ void LoweringPreparePass::lowerTrivialCopyCall(cir::CallOp op) {
     mlir::Value dest = operands[0];
     mlir::Value src = operands[1];
     builder.setInsertionPoint(op);
-    builder.createCopy(dest, src);
+    builder.createCopy(op.getLoc(), dest, src);
     op.erase();
   }
 }
@@ -2550,7 +2550,7 @@ void LoweringPreparePass::lowerStoreOfConstAggregate(cir::StoreOp op) {
       cir::GetGlobalOp::create(builder, op.getLoc(), ptrTy, gv.getSymName());
 
   // Replace store with copy.
-  builder.createCopy(op.getAddr(), globalPtr);
+  builder.createCopy(op.getLoc(), op.getAddr(), globalPtr);
 
   // Erase the original store.
   op.erase();

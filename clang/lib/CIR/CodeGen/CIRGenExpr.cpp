@@ -382,7 +382,8 @@ void CIRGenFunction::emitStoreThroughExtVectorComponentLValue(RValue src,
 
   // This access turns into a read/modify/write of the vector.  Load the input
   // value now.
-  mlir::Location loc = dst.getExtVectorPointer().getLoc();
+  assert(currSrcLoc && "must pass in source location");
+  mlir::Location loc = *currSrcLoc;
 
   mlir::ArrayAttr elts = dst.getExtVectorElts();
 
@@ -446,7 +447,8 @@ void CIRGenFunction::emitStoreThroughLValue(RValue src, LValue dst,
   if (!dst.isSimple()) {
     if (dst.isVectorElt()) {
       // Read/modify/write the vector, inserting the new element
-      const mlir::Location loc = dst.getVectorPointer().getLoc();
+      assert(currSrcLoc && "must pass in source location");
+      const mlir::Location loc = *currSrcLoc;
       const mlir::Value vector =
           builder.createLoad(loc, dst.getVectorAddress());
       const mlir::Value newVector = cir::VecInsertOp::create(
@@ -922,7 +924,7 @@ RValue CIRGenFunction::emitLoadOfLValue(LValue lv, SourceLocation loc) {
   }
 
   if (lv.isExtVectorElt())
-    return emitLoadOfExtVectorElementLValue(lv);
+    return emitLoadOfExtVectorElementLValue(lv, getLoc(loc));
 
   cgm.errorNYI(loc, "emitLoadOfLValue");
   return RValue::get(nullptr);
@@ -936,8 +938,8 @@ int64_t CIRGenFunction::getAccessedFieldNo(unsigned int idx,
 
 // If this is a reference to a subset of the elements of a vector, create an
 // appropriate shufflevector.
-RValue CIRGenFunction::emitLoadOfExtVectorElementLValue(LValue lv) {
-  mlir::Location loc = lv.getExtVectorPointer().getLoc();
+RValue CIRGenFunction::emitLoadOfExtVectorElementLValue(LValue lv,
+                                                        mlir::Location loc) {
   mlir::Value vec = builder.createLoad(loc, lv.getExtVectorAddress());
 
   // HLSL allows treating scalars as one-element vectors. Converting the scalar

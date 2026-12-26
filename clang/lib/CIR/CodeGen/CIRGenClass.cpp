@@ -226,8 +226,8 @@ static void emitMemberInitializer(CIRGenFunction &cgf,
                                                         field->getName());
 
       // Copy the aggregate.
-      cgf.emitAggregateCopy(lhs, src, fieldType,
-                            cgf.getOverlapForFieldInit(field),
+      cgf.emitAggregateCopy(cgf.getLoc(memberInit->getSourceLocation()), lhs,
+                            src, fieldType, cgf.getOverlapForFieldInit(field),
                             lhs.isVolatileQualified());
       // Ensure that we destroy the objects if an exception is thrown later in
       // the constructor.
@@ -1602,7 +1602,8 @@ void CIRGenFunction::emitCXXConstructorCall(const clang::CXXConstructorDecl *d,
     LValue src = emitLValue(arg);
     CanQualType destTy = getContext().getCanonicalTagType(d->getParent());
     LValue dest = makeAddrLValue(thisAddr, destTy);
-    emitAggregateCopy(dest, src, src.getType(), thisAVS.mayOverlap(),
+    emitAggregateCopy(getLoc(e->getSourceRange()), dest, src, src.getType(),
+                      thisAVS.mayOverlap(),
                       /*isVolatile=*/false,
                       /*preserveReplacementSchema=*/true);
     return;

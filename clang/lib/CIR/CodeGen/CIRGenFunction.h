@@ -1818,8 +1818,8 @@ public:
   /// \param preserveReplacementSchema Preserve exact RecordDecl endpoints
   ///        when ABI lowering this aggregate copy implements construction of
   ///        a replacement object.
-  void emitAggregateCopy(LValue dest, LValue src, QualType eltTy,
-                         AggValueSlot::Overlap_t mayOverlap,
+  void emitAggregateCopy(mlir::Location loc, LValue dest, LValue src,
+                         QualType eltTy, AggValueSlot::Overlap_t mayOverlap,
                          bool isVolatile = false,
                          bool preserveReplacementSchema = false);
 
@@ -2340,7 +2340,7 @@ public:
   /// Load a complex number from the specified l-value.
   mlir::Value emitLoadOfComplex(LValue src, SourceLocation loc);
 
-  RValue emitLoadOfExtVectorElementLValue(LValue lv);
+  RValue emitLoadOfExtVectorElementLValue(LValue lv, mlir::Location loc);
 
   /// Given an expression that represents a value lvalue, this method emits
   /// the address of the lvalue, then loads the result as an rvalue,
@@ -2620,13 +2620,13 @@ public:
   ///
   /// \param vaList A reference to the \c va_list as emitted by either
   /// \c emitVAListRef or \c emitMSVAListRef.
-  void emitVAStart(mlir::Value vaList);
+  void emitVAStart(mlir::Location loc, mlir::Value vaList);
 
   /// Emits the end of a CIR variable-argument operation (`cir.va_start`)
   ///
   /// \param vaList A reference to the \c va_list as emitted by either
   /// \c emitVAListRef or \c emitMSVAListRef.
-  void emitVAEnd(mlir::Value vaList);
+  void emitVAEnd(mlir::Location loc, mlir::Value vaList);
 
   /// Generate code to get an argument from the passed in pointer
   /// and update it accordingly.

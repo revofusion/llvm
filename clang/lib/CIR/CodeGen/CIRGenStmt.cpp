@@ -1444,7 +1444,7 @@ void CIRGenFunction::emitReturnOfRValue(mlir::Location loc, RValue rv,
     if (rvAddr.getPointer() != returnValue.getPointer()) {
       LValue dest = makeAddrLValue(returnValue, ty);
       LValue src = makeAddrLValue(rvAddr, ty);
-      emitAggregateCopy(dest, src, ty, getOverlapForReturnValue());
+      emitAggregateCopy(loc, dest, src, ty, getOverlapForReturnValue());
     }
   } else {
     cgm.errorNYI(loc, "emitReturnOfRValue: complex return type");

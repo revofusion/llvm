@@ -1143,7 +1143,7 @@ RValue CallArg::getRValue(CIRGenFunction &cgf, mlir::Location loc) const {
   if (!hasLV)
     return rv;
   LValue copy = cgf.makeAddrLValue(cgf.createMemTemp(ty, loc), ty);
-  cgf.emitAggregateCopy(copy, lv, ty, AggValueSlot::DoesNotOverlap,
+  cgf.emitAggregateCopy(loc, copy, lv, ty, AggValueSlot::DoesNotOverlap,
                         lv.isVolatile());
   isUsed = true;
   return RValue::getAggregate(copy.getAddress());

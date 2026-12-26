@@ -1653,17 +1653,17 @@ RValue CIRGenFunction::emitBuiltinExpr(const GlobalDecl &gd, unsigned builtinID,
     mlir::Value vaList = builtinID == Builtin::BI__va_start
                              ? emitScalarExpr(e->getArg(0))
                              : emitVAListRef(e->getArg(0)).getPointer();
-    emitVAStart(vaList);
+    emitVAStart(loc, vaList);
     return {};
   }
 
   case Builtin::BI__builtin_va_end:
-    emitVAEnd(emitVAListRef(e->getArg(0)).getPointer());
+    emitVAEnd(loc, emitVAListRef(e->getArg(0)).getPointer());
     return {};
   case Builtin::BI__builtin_va_copy: {
     mlir::Value dstPtr = emitVAListRef(e->getArg(0)).getPointer();
     mlir::Value srcPtr = emitVAListRef(e->getArg(1)).getPointer();
-    cir::VACopyOp::create(builder, dstPtr.getLoc(), dstPtr, srcPtr);
+    cir::VACopyOp::create(builder, loc, dstPtr, srcPtr);
     return {};
   }
 
@@ -3640,14 +3640,14 @@ mlir::Value CIRGenFunction::emitCheckedArgForAssume(const Expr *e) {
   return {};
 }
 
-void CIRGenFunction::emitVAStart(mlir::Value vaList) {
+void CIRGenFunction::emitVAStart(mlir::Location loc, mlir::Value vaList) {
   // LLVM codegen casts to *i8, no real gain on doing this for CIRGen this
   // early, defer to LLVM lowering.
-  cir::VAStartOp::create(builder, vaList.getLoc(), vaList);
+  cir::VAStartOp::create(builder, loc, vaList);
 }
 
-void CIRGenFunction::emitVAEnd(mlir::Value vaList) {
-  cir::VAEndOp::create(builder, vaList.getLoc(), vaList);
+void CIRGenFunction::emitVAEnd(mlir::Location loc, mlir::Value vaList) {
+  cir::VAEndOp::create(builder, loc, vaList);
 }
 
 // FIXME(cir): This completely abstracts away the ABI with a generic CIR Op. By

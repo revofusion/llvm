@@ -383,10 +383,10 @@ public:
   }
 
   /// Create a copy with inferred length.
-  cir::CopyOp createCopy(mlir::Value dst, mlir::Value src,
+  cir::CopyOp createCopy(mlir::Location loc, mlir::Value dst, mlir::Value src,
                          bool isVolatile = false,
                          bool skipTailPadding = false) {
-    return cir::CopyOp::create(*this, dst.getLoc(), dst, src, isVolatile,
+    return cir::CopyOp::create(*this, loc, dst, src, isVolatile,
                                skipTailPadding);
   }
 

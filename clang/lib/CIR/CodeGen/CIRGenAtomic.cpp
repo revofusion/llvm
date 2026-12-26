@@ -1473,7 +1473,8 @@ void CIRGenFunction::emitAtomicStore(RValue rvalue, LValue dest,
                                      bool isInit) {
   // If this is an aggregate r-value, it should agree in type except
   // maybe for address-space qualification.
-  mlir::Location loc = dest.getPointer().getLoc();
+  assert(currSrcLoc && "must pass in source location");
+  mlir::Location loc = *currSrcLoc;
   assert(!rvalue.isAggregate() ||
          rvalue.getAggregateAddress().getElementType() ==
              dest.getAddress().getElementType());

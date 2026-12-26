@@ -346,6 +346,7 @@ void ComplexExprEmitter::emitStoreOfComplex(mlir::Location loc, mlir::Value val,
                                             LValue lv, bool isInit) {
   if (lv.getType()->isAtomicType() ||
       (!isInit && cgf.isLValueSuitableForInlineAtomic(lv))) {
+    CIRGenFunction::SourceLocRAIIObject storeLoc{cgf, loc};
     return cgf.emitAtomicStore(RValue::getComplex(val), lv, isInit);
   }
 
