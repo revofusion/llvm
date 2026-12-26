@@ -2,8 +2,12 @@
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_BAD_ALIAS_CONST %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_VOLATILE_MISMATCH %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_DIFFERENT_BUILTINS %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
-// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_REDIRECT_TIE_AB %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
-// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_REDIRECT_TIE_BA %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_REDIRECT_TIE_AB %s -o - | FileCheck %s --check-prefix=TIE_AB
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_REDIRECT_TIE_AB "-DSECOND=__attribute__((const))" %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_REDIRECT_TIE_AB -DRETURNS=long %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_REDIRECT_TIE_BA %s -o - | FileCheck %s --check-prefix=TIE_BA
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_REDIRECT_TIE_BA "-DSECOND=__attribute__((const))" %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
+// RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_REDIRECT_TIE_BA -DRETURNS=long %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_ALIAS_DEF_OWNER_FIRST %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_ALIAS_DEF_ALIAS_FIRST %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
 // RUN: not %clang_cc1 -triple x86_64-unknown-linux-gnu -std=c++20 -fclangir -emit-cir -DSYS_ALIAS_EAGER_DEF %s -o - 2>&1 | FileCheck %s --check-prefix=REFUSE
@@ -42,9 +46,21 @@ __SIZE_TYPE__ call_diff(const char *a, const char *b) {
   return strspn(a, b) + __builtin_strcspn(a, b);
 }
 #elif defined(SYS_REDIRECT_TIE_AB) || defined(SYS_REDIRECT_TIE_BA)
+// Two redirects with the same type and attributes are interchangeable, and the
+// first one that is used stays. If they differ, neither can speak for the other.
+// TIE_AB: @foo({{.*}}ast_decl_source_name = "__foo_a"
+// TIE_AB-NOT: ast_decl_source_name = "__foo_b"
+// TIE_BA: @foo({{.*}}ast_decl_source_name = "__foo_b"
+// TIE_BA-NOT: ast_decl_source_name = "__foo_a"
+#ifndef SECOND
+#define SECOND
+#endif
+#ifndef RETURNS
+#define RETURNS int
+#endif
 # 1 "/usr/include/sys_redirect_tie_test.h" 1 3 4
 extern "C" int __foo_a(int x) __asm__("foo");
-extern "C" int __foo_b(int y) __asm__("foo");
+extern "C" RETURNS __foo_b(int y) __asm__("foo") SECOND;
 # 50 "parameter-identity-system-alias-conflict.cpp" 2
 int call_tie(int v) {
 #ifdef SYS_REDIRECT_TIE_AB

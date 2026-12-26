@@ -8316,6 +8316,36 @@ static bool areLayoutCompatibleSystemRedirectTypes(const ASTContext &ctx,
   return fa == rda->field_end() && fb == rdb->field_end();
 }
 
+// Whether two declarations of one symbol say the same about it: the same type,
+// and the same attributes except for the symbol name and diagnostics.
+static bool haveSameContract(const ASTContext &ctx, const FunctionDecl *lhs,
+                             const FunctionDecl *rhs) {
+  auto contract = [&](const FunctionDecl *fd) {
+    llvm::FoldingSetNodeID id;
+    auto add = [&](const Decl *decl) {
+      SmallVector<std::string, 4> texts;
+      for (const Attr *attr : decl->attrs()) {
+        if (isa<AsmLabelAttr, ErrorAttr, DeprecatedAttr>(attr))
+          continue;
+        std::string text;
+        llvm::raw_string_ostream os(text);
+        attr->printPretty(os, ctx.getPrintingPolicy());
+        texts.push_back(std::move(text));
+      }
+      llvm::sort(texts);
+      id.AddInteger(texts.size());
+      for (const std::string &text : texts)
+        id.AddString(text);
+    };
+    add(fd);
+    for (const ParmVarDecl *param : fd->parameters())
+      add(param);
+    return id;
+  };
+  return ctx.hasSameType(lhs->getType(), rhs->getType()) &&
+         contract(lhs) == contract(rhs);
+}
+
 static bool areSystemAsmRedirectCompatibleFunctionTypes(const ASTContext &ctx,
                                                         QualType lhsTy,
                                                         QualType rhsTy) {
@@ -8579,7 +8609,12 @@ cir::FuncOp CIRGenModule::getOrCreateCIRFunction(
                     resolvedSysGnuInlineAlias = true;
                 }
                 resolved = true;
-              } else if (prevSameName && !incSameName) {
+              } else if ((prevSameName && !incSameName) ||
+                         (!incSameName &&
+                          haveSameContract(astContext, previous, incoming))) {
+                // Two redirects with the same type and attributes, such as
+                // glibc's `__mbstowcs_nulldst` and `__mbstowcs_alias`, are
+                // interchangeable, so the first one stays.
                 gd = GlobalDecl(previous);
                 d = previous;
                 if (existingHasDefinition)
