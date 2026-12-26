@@ -40,3 +40,12 @@ void f(int *p, int *q, A *a, B *b) {
 // CHECK:   cir.call @_ZdlPvm(
 // CHECK: }
 // CHECK: cir.call @_ZdlPvm({{.*}} loc(fused["{{.*}}new-delete-loc.cpp":[[@LINE-19]]:3, "{{.*}}new-delete-loc.cpp":[[@LINE-19]]:10])
+
+// The builtins that the standard library uses.
+void g(int *p) {
+  int r = *p + (__builtin_operator_delete(p), 1);
+  p = (int *)__builtin_operator_new(4);
+}
+// CHECK-LABEL: cir.func{{.*}} @_Z1gPi
+// CHECK: cir.call @_ZdlPv({{.*}} loc(fused["{{.*}}new-delete-loc.cpp":[[@LINE-4]]:17, "{{.*}}new-delete-loc.cpp":[[@LINE-4]]:44])
+// CHECK: cir.call @_Znwm({{.*}} loc(fused["{{.*}}new-delete-loc.cpp":[[@LINE-4]]:14, "{{.*}}new-delete-loc.cpp":[[@LINE-4]]:38])

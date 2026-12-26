@@ -783,6 +783,7 @@ static RValue emitNewDeleteCall(CIRGenFunction &cgf,
 RValue CIRGenFunction::emitNewOrDeleteBuiltinCall(const FunctionProtoType *type,
                                                   const CallExpr *callExpr,
                                                   OverloadedOperatorKind op) {
+  SourceLocRAIIObject sourceLoc{*this, getLoc(callExpr->getSourceRange())};
   CallArgList args;
   emitCallArgs(args, type, callExpr->arguments());
   // Find the allocation or deallocation function that we're calling.
