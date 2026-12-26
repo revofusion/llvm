@@ -634,13 +634,14 @@ static mlir::Location getMacroAwareLoc(mlir::Builder &builder,
     return loc;
 
   SourceLocation current = cLoc;
-  for (unsigned depth = 0; depth < 32 && current.isMacroID(); ++depth) {
+  while (current.isMacroID()) {
+    // An argument can contain macros itself, or come from the argument of
+    // another macro. Then its immediate spelling is a macro location again,
+    // which has more than the place of the outermost macro.
     SourceLocation spellingLoc = sm.getImmediateSpellingLoc(current);
-    if (spellingLoc.isInvalid())
-      spellingLoc = sm.getSpellingLoc(current);
     mlir::Location calleeLoc =
         spellingLoc.isValid()
-            ? getPresumedFileLineColLoc(builder, sm, spellingLoc)
+            ? getMacroAwareLoc(builder, sm, langOpts, spellingLoc)
             : loc;
 
     StringRef macroName = Lexer::getImmediateMacroName(current, sm, langOpts);
