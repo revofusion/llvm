@@ -2666,13 +2666,15 @@ CIRGenCallee CIRGenFunction::emitDirectCallee(const GlobalDecl &gd) {
 
     bool isPredefinedLibFunction =
         cgm.getASTContext().BuiltinInfo.isPredefinedLibFunction(builtinID);
-    // TODO: Read no-builtin function attribute and set this accordingly.
-    // Using false here matches OGCG's default behavior - builtins are called
-    // as builtins unless explicitly disabled. The previous value of true was
-    // overly conservative and caused functions to be marked as no_inline when
-    // they shouldn't be.
-    bool hasAttributeNoBuiltin = false;
-    assert(!cir::MissingFeatures::attributeNoBuiltin());
+    // With -fno-builtin and -fno-builtin-<name>, the callee has no builtin ID,
+    // so only the attribute of the current function is left to check.
+    const Decl *curDecl = curGD.getDecl();
+    const auto *noBuiltin =
+        curDecl ? curDecl->getAttr<NoBuiltinAttr>() : nullptr;
+    bool hasAttributeNoBuiltin =
+        noBuiltin &&
+        (llvm::is_contained(noBuiltin->builtinNames(), "*") ||
+         llvm::is_contained(noBuiltin->builtinNames(), fd->getName()));
 
     // When directly calling an inline builtin, call it through it's mangled
     // name to make it clear it's not the actual builtin.
