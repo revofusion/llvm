@@ -20,6 +20,8 @@
 #include "clang/AST/GlobalDecl.h"
 #include "llvm/ADT/SmallVector.h"
 
+#include <optional>
+
 namespace clang::CIRGen {
 
 class CIRGenFunction;
@@ -207,6 +209,10 @@ private:
 
 public:
   clang::QualType ty;
+
+  /// The place of the argument, if it is an aggregate written in the call. Its
+  /// value is only loaded when the call is emitted.
+  std::optional<mlir::Location> loc;
 
   CallArg(RValue rv, clang::QualType ty)
       : rv(rv), hasLV(false), isUsed(false), ty(ty) {}

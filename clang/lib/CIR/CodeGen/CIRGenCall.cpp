@@ -1471,8 +1471,7 @@ RValue CIRGenFunction::emitCall(const CIRGenFunctionInfo &funcInfo,
       // Fast-isel and the optimizer generally like scalar values better than
       // FCAs, so we flatten them if this is safe to do for this argument.
       mlir::Type srcTy = src.getElementType();
-      // FIXME(cir): get proper location for each argument.
-      mlir::Location argLoc = loc;
+      mlir::Location argLoc = arg.loc.value_or(loc);
 
       // If the source type is smaller than the destination type of the
       // coerce-to logic, copy the source value into a temp alloca the size
@@ -1886,6 +1885,10 @@ void CIRGenFunction::emitCallArgs(
     assert(initialArgSize + 1 == args.size() &&
            "The code below depends on only adding one arg per emitCallArg");
     (void)initialArgSize;
+
+    if (SourceRange range = (*currentArg)->getSourceRange();
+        args.back().isAggregate() && range.isValid())
+      args.back().loc = getLoc(range);
 
     // Since pointer argument are never emitted as LValue, it is safe to emit
     // non-null argument check for r-value only.
