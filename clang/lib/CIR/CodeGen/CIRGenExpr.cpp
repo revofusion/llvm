@@ -2793,7 +2793,35 @@ RValue CIRGenFunction::emitCall(clang::QualType calleeTy,
   assert(!cir::MissingFeatures::sanitizers());
 
   CallArgList args;
-  assert(!cir::MissingFeatures::opCallArgEvaluationOrder());
+
+  // C++17 requires that we evaluate arguments to a call using assignment syntax
+  // right-to-left, and that we evaluate arguments to certain other operators
+  // left-to-right.
+  EvaluationOrder order = EvaluationOrder::Default;
+  bool staticOperator = false;
+  if (const auto *oce = dyn_cast<CXXOperatorCallExpr>(e)) {
+    if (oce->isAssignmentOp())
+      order = EvaluationOrder::ForceRightToLeft;
+    else {
+      switch (oce->getOperator()) {
+      case OO_LessLess:
+      case OO_GreaterGreater:
+      case OO_AmpAmp:
+      case OO_PipePipe:
+      case OO_Comma:
+      case OO_ArrowStar:
+      case OO_Subscript:
+        order = EvaluationOrder::ForceLeftToRight;
+        break;
+      default:
+        break;
+      }
+    }
+    if (const auto *md =
+            dyn_cast_if_present<CXXMethodDecl>(oce->getCalleeDecl());
+        md && md->isStatic())
+      staticOperator = true;
+  }
 
   // C++23 static-member operators (`static operator()` /
   // `static operator[]`) produce a CXXOperatorCallExpr whose first argument
@@ -2801,17 +2829,13 @@ RValue CIRGenFunction::emitCall(clang::QualType calleeTy,
   // object for its side effects and drop it before walking the parameter
   // arguments.
   auto arguments = e->arguments();
-  if (const auto *oce = dyn_cast<CXXOperatorCallExpr>(e)) {
-    if (const auto *md =
-            dyn_cast_if_present<CXXMethodDecl>(oce->getCalleeDecl());
-        md && md->isStatic()) {
-      emitIgnoredExpr(e->getArg(0));
-      arguments = llvm::drop_begin(arguments, 1);
-    }
+  if (staticOperator) {
+    emitIgnoredExpr(e->getArg(0));
+    arguments = llvm::drop_begin(arguments, 1);
   }
 
   emitCallArgs(args, dyn_cast<FunctionProtoType>(fnType), arguments,
-               e->getDirectCallee());
+               e->getDirectCallee(), /*paramsToSkip=*/0, order);
 
   const CIRGenFunctionInfo &funcInfo =
       cgm.getTypes().arrangeFreeFunctionCall(args, fnType);

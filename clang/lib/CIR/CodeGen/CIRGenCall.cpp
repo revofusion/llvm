@@ -1820,7 +1820,7 @@ RValue CIRGenFunction::emitAnyExprToTemp(const Expr *e) {
 void CIRGenFunction::emitCallArgs(
     CallArgList &args, PrototypeWrapper prototype,
     llvm::iterator_range<clang::CallExpr::const_arg_iterator> argRange,
-    AbstractCallee callee, unsigned paramsToSkip) {
+    AbstractCallee callee, unsigned paramsToSkip, EvaluationOrder order) {
   llvm::SmallVector<QualType, 16> argTypes;
 
   assert(!cir::MissingFeatures::opCallCallConv());
@@ -1847,7 +1847,10 @@ void CIRGenFunction::emitCallArgs(
   // there are certain language constructs taht require left-to-right
   // evaluation, and in those cases we consider the evaluation order requirement
   // to trump the "destruction order is reverse construction order" guarantee.
-  auto leftToRight = true;
+  bool leftToRight =
+      cgm.getTarget().getCXXABI().areArgsDestroyedLeftToRightInCallee()
+          ? order == EvaluationOrder::ForceLeftToRight
+          : order != EvaluationOrder::ForceRightToLeft;
   assert(!cir::MissingFeatures::msabi());
 
   auto maybeEmitImplicitObjectSize = [&](size_t i, const Expr *arg,
@@ -1897,10 +1900,10 @@ void CIRGenFunction::emitCallArgs(
       assert(!cir::MissingFeatures::sanitizers());
       maybeEmitImplicitObjectSize(idx, *currentArg, rvArg);
     }
-
-    if (!leftToRight)
-      std::reverse(args.begin() + callArgsStart, args.end());
   }
+
+  if (!leftToRight)
+    std::reverse(args.begin() + callArgsStart, args.end());
 }
 
 // FIXME(cir): This is identical to the version from classic-codegen, we should
