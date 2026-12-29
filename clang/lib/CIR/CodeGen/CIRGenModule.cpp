@@ -4077,6 +4077,72 @@ void CIRGenModule::setConditionalExprMetadata(
       }
       return candidate == aggregateDestination;
     };
+    auto regionCanCompleteNormally = [](auto &&self,
+                                        mlir::Region &region) -> bool {
+      if (region.empty())
+        return true;
+      llvm::SmallVector<mlir::Block *, 8> worklist{&region.front()};
+      llvm::SmallPtrSet<mlir::Block *, 8> visited;
+      while (!worklist.empty()) {
+        mlir::Block *block = worklist.pop_back_val();
+        if (!visited.insert(block).second)
+          continue;
+        bool diverges = false;
+        for (mlir::Operation &inner : *block) {
+          if (inner.hasTrait<mlir::OpTrait::IsTerminator>())
+            break;
+          if (mlir::isa<cir::ThrowOp>(inner)) {
+            diverges = true;
+            break;
+          }
+          if (auto ifOp = mlir::dyn_cast<cir::IfOp>(inner)) {
+            if (!self(self, ifOp.getThenRegion()) &&
+                !ifOp.getElseRegion().empty() &&
+                !self(self, ifOp.getElseRegion())) {
+              diverges = true;
+              break;
+            }
+          } else if (auto ternaryOp = mlir::dyn_cast<cir::TernaryOp>(inner)) {
+            if (!self(self, ternaryOp.getTrueRegion()) &&
+                !self(self, ternaryOp.getFalseRegion())) {
+              diverges = true;
+              break;
+            }
+          } else if (auto scopeOp = mlir::dyn_cast<cir::ScopeOp>(inner)) {
+            if (!self(self, scopeOp.getScopeRegion())) {
+              diverges = true;
+              break;
+            }
+          } else if (auto cleanupOp =
+                         mlir::dyn_cast<cir::CleanupScopeOp>(inner)) {
+            if (!self(self, cleanupOp.getBodyRegion())) {
+              diverges = true;
+              break;
+            }
+          }
+        }
+        if (diverges)
+          continue;
+        mlir::Operation *term = block->empty() ? nullptr : &block->back();
+        if (!term || !term->hasTrait<mlir::OpTrait::IsTerminator>())
+          return true;
+        if (mlir::isa<cir::YieldOp>(term))
+          return true;
+        if (mlir::isa<cir::UnreachableOp, cir::TrapOp, cir::ReturnOp,
+                      cir::ResumeOp, cir::ResumeFlatOp, cir::TryThrowOp>(term))
+          continue;
+        if (mlir::isa<cir::BrOp, cir::BrCondOp>(term)) {
+          for (mlir::Block *succ : term->getSuccessors()) {
+            if (succ->getParent() != &region)
+              return true;
+            worklist.push_back(succ);
+          }
+          continue;
+        }
+        return true;
+      }
+      return false;
+    };
     auto markArm = [&](mlir::Region &region) -> bool {
       llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> exactWrites;
       region.walk([&](mlir::Operation *candidate) {
@@ -4102,7 +4168,7 @@ void CIRGenModule::setConditionalExprMetadata(
           exactWrites.emplace_back(candidate, candidateDestination);
       });
       if (exactWrites.empty())
-        return false;
+        return !regionCanCompleteNormally(regionCanCompleteNormally, region);
       for (auto [write, destination] : exactWrites) {
         if (!markArmDestination(destination))
           return false;
