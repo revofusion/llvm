@@ -686,6 +686,11 @@ static void visitLocalsRetainedByInitializer(IndirectLocalPath &Path,
       Path.push_back(
           {IndirectLocalPathEntry::DefaultInit, DIE, DIE->getField()});
       Init = DIE->getExpr();
+      // The subinitializers inside a default member initializer were checked
+      // against the field, not the entity being initialized here. Revisit
+      // nested initializer lists so lifetime-extended temporaries get updated
+      // to the enclosing variable/temporary.
+      RevisitSubinits = true;
     }
 
     if (auto *FE = dyn_cast<FullExpr>(Init))
@@ -785,6 +790,8 @@ static void visitLocalsRetainedByInitializer(IndirectLocalPath &Path,
       for (unsigned I = 0, N = ILE->getNumInits(); I != N; ++I)
         visitLocalsRetainedByInitializer(Path, ILE->getInit(I), Visit,
                                          RevisitSubinits);
+      if (Expr *Filler = ILE->getArrayFiller())
+        visitLocalsRetainedByInitializer(Path, Filler, Visit, RevisitSubinits);
       return;
     }
 
