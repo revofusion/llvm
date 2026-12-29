@@ -102,6 +102,9 @@ public:
     assert(!Context && "initialized multiple times");
     Context = &Ctx;
     Gen->Initialize(Ctx);
+    if (Action != CIRGenAction::OutputType::EmitCIR &&
+        Action != CIRGenAction::OutputType::EmitCIRBytecode)
+      Gen->enableNativeParameterPassing();
   }
 
   void InitializeSema(Sema &S) override { Gen->InitializeSema(S); }

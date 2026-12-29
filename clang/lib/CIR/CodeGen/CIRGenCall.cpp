@@ -68,13 +68,27 @@ cir::FuncType CIRGenTypes::getFunctionType(GlobalDecl gd) {
   return getFunctionType(fi);
 }
 
+// An Itanium by-value parameter that is non-trivial for calls denotes the
+// object constructed by the caller, not a second copy in the callee. This is
+// independent of which side is responsible for destroying that object.
+bool CIRGenTypes::isInvisibleReference(QualType type) const {
+  if (!nativeParameterPassing || !cgm.getTarget().getCXXABI().isItaniumFamily())
+    return false;
+  const auto *rd = type->getAsCXXRecordDecl();
+  return rd && !rd->canPassInRegisters();
+}
+
 cir::FuncType CIRGenTypes::getFunctionType(const CIRGenFunctionInfo &info) {
   mlir::Type resultType = convertType(info.getReturnType());
   SmallVector<mlir::Type, 8> argTypes;
   argTypes.reserve(info.getNumRequiredArgs());
 
-  for (const CanQualType &argType : info.requiredArguments())
-    argTypes.push_back(convertType(argType));
+  for (const CanQualType &argType : info.requiredArguments()) {
+    QualType type = argType;
+    if (isInvisibleReference(type))
+      type = getASTContext().getLValueReferenceType(type);
+    argTypes.push_back(convertType(type));
+  }
 
   return cir::FuncType::get(argTypes,
                             (resultType ? resultType : builder.getVoidTy()),
@@ -742,6 +756,8 @@ void CIRGenModule::constructFunctionArgumentAttributes(
        llvm::zip_equal(argAttrs, info.arguments(), parmDecls)) {
     assert(!cir::MissingFeatures::abiArgInfo());
     QualType argType = argCanType;
+    if (getTypes().isInvisibleReference(argType))
+      argType = getASTContext().getLValueReferenceType(argType);
     const cir::ABIArgInfo argInfo = cir::ABIArgInfo::getDirect();
 
     if (codeGenOpts.EnableNoundefAttrs &&
@@ -1427,6 +1443,14 @@ RValue CIRGenFunction::emitCall(const CIRGenFunctionInfo &funcInfo,
 
     // Insert a padding argument to ensure proper alignment.
     assert(!cir::MissingFeatures::opCallPaddingArgs());
+
+    if (getTypes().isInvisibleReference(canQualArgType)) {
+      // getRValue materializes a distinct parameter for a deferred lvalue,
+      // and reuses the argument temporary for an already constructed object.
+      RValue object = arg.getRValue(*this, arg.loc.value_or(loc));
+      cirCallArgs[argNo] = object.getAggregateAddress().getPointer();
+      continue;
+    }
 
     mlir::Type argType = convertType(canQualArgType);
     if (!mlir::isa<cir::RecordType>(argType) &&

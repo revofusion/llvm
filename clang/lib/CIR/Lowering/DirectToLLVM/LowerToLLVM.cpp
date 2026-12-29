@@ -37,6 +37,7 @@
 #include "mlir/Target/LLVMIR/Dialect/OpenMP/OpenMPToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Export.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "clang/CIR/Dialect/Builder/CIRBaseBuilder.h"
 #include "clang/CIR/Dialect/IR/CIRAttrs.h"
 #include "clang/CIR/Dialect/IR/CIRDialect.h"
 #include "clang/CIR/Dialect/IR/CIRTypes.h"
@@ -54,6 +55,7 @@
 #include "llvm/Support/TimeProfiler.h"
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/TargetParser/Triple.h"
 
 using namespace cir;
 using namespace llvm;
@@ -2623,22 +2625,19 @@ mlir::LogicalResult CIRToLLVMNotOpLowering::matchAndRewrite(
     cir::NotOp op, OpAdaptor adaptor,
     mlir::ConversionPatternRewriter &rewriter) const {
   mlir::Type elementType = elementTypeIfVector(op.getType());
-  bool isVector = mlir::isa<cir::VectorType>(op.getType());
   mlir::Type llvmType = adaptor.getInput().getType();
   mlir::Location loc = op.getLoc();
 
   if (mlir::isa<cir::IntType>(elementType)) {
-    mlir::Value minusOne;
-    if (isVector) {
-      const uint64_t numElements =
-          mlir::dyn_cast<cir::VectorType>(op.getType()).getSize();
-      SmallVector<int32_t> values(numElements, -1);
-      mlir::DenseIntElementsAttr denseVec = rewriter.getI32VectorAttr(values);
-      minusOne =
-          mlir::LLVM::ConstantOp::create(rewriter, loc, llvmType, denseVec);
-    } else {
-      minusOne = mlir::LLVM::ConstantOp::create(rewriter, loc, llvmType, -1);
-    }
+    // The int64_t constant builder zero-extends into wider signless types.
+    auto lane = mlir::cast<mlir::IntegerType>(elementTypeIfVector(llvmType));
+    llvm::APInt ones = llvm::APInt::getAllOnes(lane.getWidth());
+    mlir::TypedAttr mask;
+    if (auto vec = mlir::dyn_cast<mlir::VectorType>(llvmType))
+      mask = mlir::DenseIntElementsAttr::get(vec, ones);
+    else
+      mask = rewriter.getIntegerAttr(lane, ones);
+    auto minusOne = mlir::LLVM::ConstantOp::create(rewriter, loc, llvmType, mask);
     rewriter.replaceOpWithNewOp<mlir::LLVM::XOrOp>(op, adaptor.getInput(),
                                                    minusOne);
     return mlir::success();
@@ -3631,10 +3630,77 @@ void ConvertCIRToLLVMPass::processCIRAttrs(mlir::ModuleOp module) {
                     asmAttr);
 }
 
+// SysV x86-64 returns both components of complex float in XMM0. Adapt the
+// runtime declarations and all their calls together, before dialect conversion
+// can visit either side. Keep semantic CIR and ordinary complex storage intact.
+static mlir::LogicalResult lowerComplexFloatLibCalls(mlir::ModuleOp module) {
+  auto tripleAttr = module->getAttrOfType<mlir::StringAttr>(
+      cir::CIRDialect::getTripleAttrName());
+  if (!tripleAttr)
+    return mlir::success();
+  llvm::Triple triple(tripleAttr.getValue());
+  if (!triple.isX86_64() || triple.isOSWindows() ||
+      triple.getOS() == llvm::Triple::UEFI)
+    return mlir::success();
+
+  for (auto fn : module.getOps<cir::FuncOp>()) {
+    if ((fn.getName() != "__divsc3" && fn.getName() != "__mulsc3") ||
+        !fn.isDeclaration())
+      continue;
+
+    auto f32 = cir::SingleType::get(module.getContext());
+    auto complexTy = cir::ComplexType::get(f32);
+    auto vecTy = cir::VectorType::get(f32, 2);
+    auto fnTy = cir::FuncType::get({f32, f32, f32, f32}, complexTy);
+    auto abiTy = cir::FuncType::get(fnTy.getInputs(), vecTy);
+    if (fn.getCallingConv() != cir::CallingConv::C)
+      return fn.emitError() << "incompatible calling convention for "
+                            << fn.getName();
+    if (fn.getFunctionType() == abiTy)
+      continue;
+    if (fn.getFunctionType() != fnTy)
+      return fn.emitError() << "incompatible declaration of " << fn.getName()
+                            << "; expected " << fnTy;
+
+    auto uses = fn.getSymbolUses(module);
+    if (!uses)
+      return fn.emitError() << "cannot resolve uses of " << fn.getName();
+    fn.setFunctionType(abiTy);
+    cir::CIRBaseBuilderTy builder(*module.getContext());
+    for (const auto &use : *uses) {
+      mlir::Operation *call = use.getUser();
+      if (!mlir::isa<cir::CallOp, cir::TryCallOp>(call) ||
+          call->hasAttr(cir::CIRDialect::getMustTailAttrName()))
+        return call->emitError() << "cannot adapt this use of " << fn.getName();
+
+      mlir::Value result = call->getResult(0);
+      result.setType(vecTy);
+      if (result.use_empty())
+        continue;
+      if (auto invoke = mlir::dyn_cast<cir::TryCallOp>(call))
+        builder.setInsertionPointToStart(invoke.getNormalDest());
+      else
+        builder.setInsertionPointAfter(call);
+      mlir::Location loc = call->getLoc();
+      mlir::Value real = builder.createExtractElement(loc, result, 0);
+      mlir::Value imag = builder.createExtractElement(loc, result, 1);
+      mlir::Value reconstructed = builder.createComplexCreate(loc, real, imag);
+      result.replaceUsesWithIf(reconstructed, [&](mlir::OpOperand &operand) {
+        return operand.getOwner() != real.getDefiningOp() &&
+               operand.getOwner() != imag.getDefiningOp();
+      });
+    }
+  }
+  return mlir::success();
+}
+
 void ConvertCIRToLLVMPass::runOnOperation() {
   llvm::TimeTraceScope scope("Convert CIR to LLVM Pass");
 
   mlir::ModuleOp module = getOperation();
+  if (failed(lowerComplexFloatLibCalls(module)))
+    return signalPassFailure();
+
   mlir::DataLayout dl(module);
   mlir::LLVMTypeConverter converter(&getContext());
   prepareTypeConverter(converter, dl);

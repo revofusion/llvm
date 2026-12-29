@@ -1114,11 +1114,27 @@ void CIRGenFunction::emitImplicitAssignmentOperatorBody(FunctionArgList &args) {
   assert(!cir::MissingFeatures::incrementProfileCounter());
   assert(!cir::MissingFeatures::runCleanupsScope());
 
-  // Classic codegen uses a special class to attempt to replace member
-  // initializers with memcpy. We could possibly defer that to the
-  // lowering or optimization phases to keep the memory accesses more
-  // explicit. For now, we don't insert memcpy at all, though in some
-  // cases the AST contains a call to memcpy.
+  // [class.copy.assign] A union's defaulted assignment copies its object
+  // representation. Sema synthesizes only the return, not the copy.
+  if (assignOp->getParent()->isUnion()) {
+    mlir::Location loc = getLoc(rootCS->getSourceRange());
+    auto loadParam = [&](const ParmVarDecl *param) {
+      return emitLoadOfReferenceLValue(getAddrOfLocalVar(param), loc,
+                                       param->getType(), AlignmentSource::Decl);
+    };
+    LValue dest =
+        assignOp->isExplicitObjectMemberFunction()
+            ? loadParam(assignOp->getParamDecl(0))
+            : makeAddrLValue(loadCXXThisAddress(),
+                             assignOp->getFunctionObjectParameterType());
+    LValue src = loadParam(assignOp->getNonObjectParameter(0));
+    emitAggregateCopy(loc, dest, src, src.getType(),
+                      AggValueSlot::DoesNotOverlap,
+                      dest.isVolatileQualified() || src.isVolatileQualified());
+  }
+
+  // Leave coalescing individual member assignments into memcpy to later
+  // optimization passes.
   assert(!cir::MissingFeatures::assignMemcpyizer());
   for (Stmt *s : rootCS->body())
     if (emitStmt(s, /*useCurrentScope=*/true).failed())

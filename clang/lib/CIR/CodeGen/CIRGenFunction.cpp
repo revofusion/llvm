@@ -520,37 +520,32 @@ void CIRGenFunction::emitFunctionProlog(const FunctionArgList &args,
     mlir::Location paramLoc = getLoc(paramVar->getSourceRange());
     paramVal.setLoc(paramLoc);
 
-    mlir::Value addrVal =
-        emitAlloca(cast<NamedDecl>(paramVar)->getName(),
-                   convertTypeForMem(paramVar->getType()), paramLoc, alignment,
-                   /*insertIntoFnEntryBlock=*/true);
-    addrVal.getDefiningOp()->setAttr("cir.parameter_identity", parameterIdentity);
-    // Parameter homes are compiler-created storage, not AutoVarDecl
-    // allocations, so they bypass emitAutoVarAlloca's typed metadata path.
-    // Preserve a member-pointer parameter's exact target class on this alloca
-    // as well, including unnamed parameters synthesized for inherited
-    // constructors.
-    cgm.setMemberPointerTargetMetadata(addrVal.getDefiningOp(),
-                                       paramVar->getType());
+    // An invisible reference already points at the parameter object. Its
+    // identity lives on the argument; there is no local home to initialize.
+    mlir::Value addrVal = paramVal;
+    if (!getTypes().isInvisibleReference(paramVar->getType())) {
+      addrVal = emitAlloca(paramVar->getName(),
+                           convertTypeForMem(paramVar->getType()), paramLoc,
+                           alignment, /*insertIntoFnEntryBlock=*/true);
+      addrVal.getDefiningOp()->setAttr("cir.parameter_identity", parameterIdentity);
+      // Parameter homes bypass emitAutoVarAlloca's typed metadata path.
+      cgm.setMemberPointerTargetMetadata(addrVal.getDefiningOp(),
+                                         paramVar->getType());
+      declare(addrVal, paramVar, paramVar->getType(), paramLoc, alignment,
+              /*isParam=*/true);
 
-    declare(addrVal, paramVar, paramVar->getType(), paramLoc, alignment,
-            /*isParam=*/true);
+      bool isPromoted = isa<ParmVarDecl>(paramVar) &&
+                        cast<ParmVarDecl>(paramVar)->isKNRPromoted();
+      assert(!cir::MissingFeatures::constructABIArgDirectExtend());
+      if (isPromoted)
+        paramVal = emitArgumentDemotion(*this, paramVar, paramVal);
+      paramVal = emitToMemory(paramVal, paramVar->getType());
 
+      auto initialization = builder.CIRBaseBuilderTy::createStore(
+          getLoc(bodyBeginLoc), paramVal, addrVal);
+      initialization->setAttr("cir.parameter_initialization", parameterIdentity);
+    }
     setAddrOfLocalVar(paramVar, Address(addrVal, alignment));
-
-    bool isPromoted = isa<ParmVarDecl>(paramVar) &&
-                      cast<ParmVarDecl>(paramVar)->isKNRPromoted();
-    assert(!cir::MissingFeatures::constructABIArgDirectExtend());
-    if (isPromoted)
-      paramVal = emitArgumentDemotion(*this, paramVar, paramVal);
-    paramVal = emitToMemory(paramVal, paramVar->getType());
-
-    // Location of the store to the param storage tracked as beginning of
-    // the function body.
-    mlir::Location fnBodyBegin = getLoc(bodyBeginLoc);
-    auto initialization =
-        builder.CIRBaseBuilderTy::createStore(fnBodyBegin, paramVal, addrVal);
-    initialization->setAttr("cir.parameter_initialization", parameterIdentity);
 
     if (const auto *parm = dyn_cast<ParmVarDecl>(paramVar)) {
       QualType ty = parm->getType();

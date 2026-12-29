@@ -443,7 +443,11 @@ void foo7() {
 // LLVM: %[[SELECT_CONDITION:.*]] = and i1 %[[IS_C_REAL_NAN]], %[[IS_C_IMAG_NAN]]
 // LLVM: br i1 %[[SELECT_CONDITION]], label %[[THEN_LABEL:.*]], label %[[ELSE_LABEL:.*]]
 // LLVM: [[THEN_LABEL]]:
-// LLVM:  %[[LIBC_COMPLEX:.*]] = call { float, float } @__mulsc3(float %[[B_REAL]], float %[[B_IMAG]], float %[[A_REAL]], float %[[A_IMAG]])
+// LLVM:  %[[PACKED:.*]] = call <2 x float> @__mulsc3(float %[[B_REAL]], float %[[B_IMAG]], float %[[A_REAL]], float %[[A_IMAG]])
+// LLVM:  %[[REAL:.*]] = extractelement <2 x float> %[[PACKED]], i64 0
+// LLVM:  %[[IMAG:.*]] = extractelement <2 x float> %[[PACKED]], i64 1
+// LLVM:  %[[PARTIAL:.*]] = insertvalue { float, float } {{.*}}, float %[[REAL]], 0
+// LLVM:  %[[LIBC_COMPLEX:.*]] = insertvalue { float, float } %[[PARTIAL]], float %[[IMAG]], 1
 // LLVM:  br label %[[PHI_BRANCH:.*]]
 // LLVM: [[ELSE_LABEL]]:
 // LLVM:  br label %[[PHI_BRANCH:]]
@@ -559,7 +563,11 @@ void foo10() {
 // LLVM: %[[A_IMAG:.*]] = extractvalue { float, float } %[[TMP_A]], 1
 // LLVM: %[[B_REAL:.*]] = extractvalue { float, float } %[[TMP_B]], 0
 // LLVM: %[[B_IMAG:.*]] = extractvalue { float, float } %[[TMP_B]], 1
-// LLVM: %[[RESULT:.*]] = call { float, float } @__divsc3(float %[[A_REAL]], float %[[A_IMAG]], float %[[B_REAL]], float %[[B_IMAG]])
+// LLVM: %[[PACKED:.*]] = call <2 x float> @__divsc3(float %[[A_REAL]], float %[[A_IMAG]], float %[[B_REAL]], float %[[B_IMAG]])
+// LLVM: %[[REAL:.*]] = extractelement <2 x float> %[[PACKED]], i64 0
+// LLVM: %[[IMAG:.*]] = extractelement <2 x float> %[[PACKED]], i64 1
+// LLVM: %[[PARTIAL:.*]] = insertvalue { float, float } {{.*}}, float %[[REAL]], 0
+// LLVM: %[[RESULT:.*]] = insertvalue { float, float } %[[PARTIAL]], float %[[IMAG]], 1
 // LLVM: store { float, float } %[[RESULT]], ptr %[[A_ADDR]], align 4
 
 // OGCG: %[[A_ADDR:.*]] = alloca { float, float }, align 4
@@ -760,7 +768,11 @@ void foo13() {
 // LLVM: %[[B_IMAG_F32:.*]] = fpext half %[[B_IMAG]] to float
 // LLVM: %[[TMP_B_COMPLEX_F32:.*]] = insertvalue { float, float } {{.*}}, float %[[B_REAL_F32]], 0
 // LLVM: %[[B_COMPLEX_F32:.*]] = insertvalue { float, float } %[[TMP_B_COMPLEX_F32]], float %[[B_IMAG_F32]], 1
-// LLVM: %[[DIV_A_B:.*]] = call { float, float } @__divsc3(float %[[A_REAL_F32]], float %[[A_IMAG_F32]], float %[[B_REAL_F32]], float %[[B_IMAG_F32]])
+// LLVM: %[[PACKED:.*]] = call <2 x float> @__divsc3(float %[[A_REAL_F32]], float %[[A_IMAG_F32]], float %[[B_REAL_F32]], float %[[B_IMAG_F32]])
+// LLVM: %[[REAL:.*]] = extractelement <2 x float> %[[PACKED]], i64 0
+// LLVM: %[[IMAG:.*]] = extractelement <2 x float> %[[PACKED]], i64 1
+// LLVM: %[[PARTIAL:.*]] = insertvalue { float, float } {{.*}}, float %[[REAL]], 0
+// LLVM: %[[DIV_A_B:.*]] = insertvalue { float, float } %[[PARTIAL]], float %[[IMAG]], 1
 // LLVM: %[[TMP_B:.*]] = load { half, half }, ptr %[[B_ADDR]], align 2
 // LLVM: %[[B_REAL:.*]] = extractvalue { half, half } %[[TMP_B]], 0
 // LLVM: %[[B_IMAG:.*]] = extractvalue { half, half } %[[TMP_B]], 1
@@ -768,13 +780,13 @@ void foo13() {
 // LLVM: %[[B_IMAG_F32:.*]] = fpext half %[[B_IMAG]] to float
 // LLVM: %[[TMP_B_COMPLEX_F32:.*]] = insertvalue { float, float } {{.*}}, float %[[B_REAL_F32]], 0
 // LLVM: %[[B_COMPLEX_F32:.*]] = insertvalue { float, float } %[[TMP_B_COMPLEX_F32]], float %[[B_IMAG_F32]], 1
-// LLVM: %[[DIV_AB_REAL:.*]] = extractvalue { float, float } %[[DIV_A_B]], 0
-// LLVM: %[[DIV_AB_IMAG:.*]] = extractvalue { float, float } %[[DIV_A_B]], 1
-// LLVM: %[[RESULT:.*]] = call { float, float } @__divsc3(float %[[B_REAL_F32]], float %[[B_IMAG_F32]], float %[[DIV_AB_REAL]], float %[[DIV_AB_IMAG]])
-// LLVM: %[[RESULT_REAL_F32:.*]] = extractvalue { float, float } %[[RESULT]], 0
-// LLVM: %[[RESULT_IMAG_F32:.*]] = extractvalue { float, float } %[[RESULT]], 1
-// LLVM: %[[RESULT_REAL_F16:.*]] = fptrunc float %[[RESULT_REAL_F32]] to half
-// LLVM: %[[RESULT_IMAG_F16:.*]] = fptrunc float %[[RESULT_IMAG_F32]] to half
+// LLVM: %[[PACKED:.*]] = call <2 x float> @__divsc3(float %[[B_REAL_F32]], float %[[B_IMAG_F32]], float %[[REAL]], float %[[IMAG]])
+// LLVM: %[[REAL:.*]] = extractelement <2 x float> %[[PACKED]], i64 0
+// LLVM: %[[IMAG:.*]] = extractelement <2 x float> %[[PACKED]], i64 1
+// LLVM: %[[PARTIAL:.*]] = insertvalue { float, float } {{.*}}, float %[[REAL]], 0
+// LLVM: %[[RESULT:.*]] = insertvalue { float, float } %[[PARTIAL]], float %[[IMAG]], 1
+// LLVM: %[[RESULT_REAL_F16:.*]] = fptrunc float %[[REAL]] to half
+// LLVM: %[[RESULT_IMAG_F16:.*]] = fptrunc float %[[IMAG]] to half
 // LLVM: %[[TMP_RESULT_F16:.*]] = insertvalue { half, half } {{.*}}, half %[[RESULT_REAL_F16]], 0
 // LLVM: %[[RESULT_COMPLEX_F16:.*]] = insertvalue { half, half } %[[TMP_RESULT_F16]], half %[[RESULT_IMAG_F16]], 1
 // LLVM: store { half, half } %[[RESULT_COMPLEX_F16]], ptr %[[B_ADDR]], align 2

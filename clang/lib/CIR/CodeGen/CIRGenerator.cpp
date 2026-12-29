@@ -69,6 +69,10 @@ void CIRGenerator::Initialize(ASTContext &astContext) {
   cgm->sema = sema;
 }
 
+void CIRGenerator::enableNativeParameterPassing() {
+  cgm->getTypes().enableNativeParameterPassing();
+}
+
 void CIRGenerator::InitializeSema(Sema &sema) {
   this->sema = &sema;
   if (cgm)

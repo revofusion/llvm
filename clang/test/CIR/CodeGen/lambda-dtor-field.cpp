@@ -35,10 +35,10 @@ void capture_one(S s) {
 // LLVM:   ret void
 
 // LLVM-LABEL: define dso_local void @_Z11capture_one1S(
-// LLVM:   %[[S_ALLOCA:.*]] = alloca %struct.S
+// LLVM-SAME: ptr {{.*}} %[[S:[0-9]+]])
 // LLVM:   %[[LAM1:.*]] = alloca %[[LAM_TY_1]]
 // LLVM:   %[[F1:.*]] = getelementptr inbounds nuw %[[LAM_TY_1]], ptr %[[LAM1]], i32 0, i32 0
-// LLVM:   call void @_ZN1SC1ERKS_(ptr {{.*}} %[[F1]], ptr {{.*}} %[[S_ALLOCA]])
+// LLVM:   call void @_ZN1SC1ERKS_(ptr {{.*}} %[[F1]], ptr {{.*}} %[[S]])
 // LLVM:   call void @"_ZZ11capture_one1SEN3$_0D1Ev"(ptr {{.*}} %[[LAM1]])
 // LLVM:   ret void
 
@@ -80,14 +80,13 @@ void capture_two(S a, S b) {
 // LLVM:   call void @_ZN1SD1Ev(ptr {{.*}} %[[FA_D]])
 // LLVM:   ret void
 
-// LLVM-LABEL: define dso_local void @_Z11capture_two1SS_(%struct.S {{.*}}, %struct.S {{.*}}) #{{.*}} personality ptr @__gxx_personality_v0 {
-// LLVM:   %[[A_ALLOCA:.*]] = alloca %struct.S
-// LLVM:   %[[B_ALLOCA:.*]] = alloca %struct.S
+// LLVM-LABEL: define dso_local void @_Z11capture_two1SS_(
+// LLVM-SAME: ptr {{.*}} %[[A:[0-9]+]], ptr {{.*}} %[[B:[0-9]+]]) #{{.*}} personality ptr @__gxx_personality_v0 {
 // LLVM:   %[[LAM2:.*]] = alloca %[[LAM_TY_2]]
 // LLVM:   %[[FA:.*]] = getelementptr inbounds nuw %[[LAM_TY_2]], ptr %[[LAM2]], i32 0, i32 0
-// LLVM:   call void @_ZN1SC1ERKS_(ptr {{.*}} %[[FA]], ptr {{.*}} %[[A_ALLOCA]])
+// LLVM:   call void @_ZN1SC1ERKS_(ptr {{.*}} %[[FA]], ptr {{.*}} %[[A]])
 // LLVM:   %[[FB:.*]] = getelementptr inbounds nuw %[[LAM_TY_2]], ptr %[[LAM2]], i32 0, i32 1
-// LLVM:   invoke void @_ZN1SC1ERKS_(ptr {{.*}} %[[FB]], ptr {{.*}} %[[B_ALLOCA]])
+// LLVM:   invoke void @_ZN1SC1ERKS_(ptr {{.*}} %[[FB]], ptr {{.*}} %[[B]])
 // LLVM:           to label %{{.*}} unwind label %{{.*}}
 // LLVM:   call void @"_ZZ11capture_two1SS_EN3$_0D1Ev"(ptr {{.*}} %[[LAM2]])
 // LLVM:   ret void
@@ -127,14 +126,14 @@ void capture_mixed(int n, S s) {
 // LLVM:   ret void
 
 // LLVM-LABEL: define dso_local void @_Z13capture_mixedi1S(
+// LLVM-SAME: i32 {{.*}}, ptr {{.*}} %[[S2:[0-9]+]])
 // LLVM:   %[[N_ALLOCA:.*]] = alloca i32
-// LLVM:   %[[S_ALLOCA2:.*]] = alloca %struct.S
 // LLVM:   %[[LAM3:.*]] = alloca %[[LAM_TY_3]]
 // LLVM:   %[[FN:.*]] = getelementptr inbounds nuw %[[LAM_TY_3]], ptr %[[LAM3]], i32 0, i32 0
 // LLVM:   %[[NVAL:.*]] = load i32, ptr %[[N_ALLOCA]]
 // LLVM:   store i32 %[[NVAL]], ptr %[[FN]]
 // LLVM:   %[[FS:.*]] = getelementptr inbounds nuw %[[LAM_TY_3]], ptr %[[LAM3]], i32 0, i32 1
-// LLVM:   call void @_ZN1SC1ERKS_(ptr {{.*}} %[[FS]], ptr {{.*}} %[[S_ALLOCA2]])
+// LLVM:   call void @_ZN1SC1ERKS_(ptr {{.*}} %[[FS]], ptr {{.*}} %[[S2]])
 // LLVM:   call void @"_ZZ13capture_mixedi1SEN3$_0D1Ev"(ptr {{.*}} %[[LAM3]])
 // LLVM:   ret void
 

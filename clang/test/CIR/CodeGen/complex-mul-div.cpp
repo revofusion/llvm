@@ -157,7 +157,11 @@ void foo() {
 // LLVM-FULL: %[[SELECT_CONDITION:.*]] = and i1 %[[IS_C_REAL_NAN]], %[[IS_C_IMAG_NAN]]
 // LLVM-FULL: br i1 %[[SELECT_CONDITION]], label %[[THEN_LABEL:.*]], label %[[ELSE_LABEL:.*]]
 // LLVM-FULL: [[THEN_LABEL]]:
-// LLVM-FULL:  %[[LIBC_COMPLEX:.*]] = call { float, float } @__mulsc3(float %[[A_REAL]], float %[[A_IMAG]], float %[[B_REAL]], float %[[B_IMAG]])
+// LLVM-FULL:  %[[PACKED:.*]] = call <2 x float> @__mulsc3(float %[[A_REAL]], float %[[A_IMAG]], float %[[B_REAL]], float %[[B_IMAG]])
+// LLVM-FULL:  %[[REAL:.*]] = extractelement <2 x float> %[[PACKED]], i64 0
+// LLVM-FULL:  %[[IMAG:.*]] = extractelement <2 x float> %[[PACKED]], i64 1
+// LLVM-FULL:  %[[PARTIAL:.*]] = insertvalue { float, float } {{.*}}, float %[[REAL]], 0
+// LLVM-FULL:  %[[LIBC_COMPLEX:.*]] = insertvalue { float, float } %[[PARTIAL]], float %[[IMAG]], 1
 // LLVM-FULL:  br label %[[PHI_BRANCH:.*]]
 // LLVM-FULL: [[ELSE_LABEL]]:
 // LLVM-FULL:  br label %[[PHI_BRANCH:]]
@@ -660,7 +664,11 @@ void foo3() {
 // LLVM-FULL: %[[A_IMAG:.*]] = extractvalue { float, float } %[[TMP_A]], 1
 // LLVM-FULL: %[[B_REAL:.*]] = extractvalue { float, float } %[[TMP_B]], 0
 // LLVM-FULL: %[[B_IMAG:.*]] = extractvalue { float, float } %[[TMP_B]], 1
-// LLVM-FULL: %[[RESULT:.*]] = call { float, float } @__divsc3(float %[[A_REAL]], float %[[A_IMAG]], float %[[B_REAL]], float %[[B_IMAG]])
+// LLVM-FULL: %[[PACKED:.*]] = call <2 x float> @__divsc3(float %[[A_REAL]], float %[[A_IMAG]], float %[[B_REAL]], float %[[B_IMAG]])
+// LLVM-FULL: %[[REAL:.*]] = extractelement <2 x float> %[[PACKED]], i64 0
+// LLVM-FULL: %[[IMAG:.*]] = extractelement <2 x float> %[[PACKED]], i64 1
+// LLVM-FULL: %[[PARTIAL:.*]] = insertvalue { float, float } {{.*}}, float %[[REAL]], 0
+// LLVM-FULL: %[[RESULT:.*]] = insertvalue { float, float } %[[PARTIAL]], float %[[IMAG]], 1
 // LLVM-FULL: store { float, float } %[[RESULT]], ptr %[[C_ADDR]], align 4
 
 // OGCG-FULL: %[[A_ADDR:.*]] = alloca { float, float }, align 4
@@ -1152,7 +1160,11 @@ void foo6() {
 // LLVM-FULL: %[[COMPLEX_A:.*]] = insertvalue { float, float } %6, float 0.000000e+00, 1
 // LLVM-FULL: %[[B_REAL:.*]] = extractvalue { float, float } %[[TMP_B]], 0
 // LLVM-FULL: %[[B_IMAG:.*]] = extractvalue { float, float } %[[TMP_B]], 1
-// LLVM-FULL: %[[RESULT:.*]] = call { float, float } @__divsc3(float %[[TMP_A]], float 0.000000e+00, float %[[B_REAL]], float %[[B_IMAG]])
+// LLVM-FULL: %[[PACKED:.*]] = call <2 x float> @__divsc3(float %[[TMP_A]], float 0.000000e+00, float %[[B_REAL]], float %[[B_IMAG]])
+// LLVM-FULL: %[[REAL:.*]] = extractelement <2 x float> %[[PACKED]], i64 0
+// LLVM-FULL: %[[IMAG:.*]] = extractelement <2 x float> %[[PACKED]], i64 1
+// LLVM-FULL: %[[PARTIAL:.*]] = insertvalue { float, float } {{.*}}, float %[[REAL]], 0
+// LLVM-FULL: %[[RESULT:.*]] = insertvalue { float, float } %[[PARTIAL]], float %[[IMAG]], 1
 // LLVM-FULL: store { float, float } %[[RESULT]], ptr %[[C_ADDR]], align 4
 
 // OGCG-FULL: %[[A_ADDR:.*]] = alloca float, align 4

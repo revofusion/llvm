@@ -74,6 +74,7 @@ class CIRGenTypes {
   CIRGenCXXABI &theCXXABI;
 
   const ABIInfo &theABIInfo;
+  bool nativeParameterPassing = false;
 
   /// Contains the CIR type for any converted RecordDecl.
   llvm::DenseMap<const clang::Type *, std::unique_ptr<CIRGenRecordLayout>>
@@ -164,6 +165,9 @@ public:
   /// representation is usually i8 or i32, depending on the target.
   // TODO: convert this comment to account for MLIR's equivalence
   mlir::Type convertTypeForMem(clang::QualType, bool forBitField = false);
+
+  void enableNativeParameterPassing() { nativeParameterPassing = true; }
+  bool isInvisibleReference(clang::QualType type) const;
 
   /// Get the CIR function type for \arg Info.
   cir::FuncType getFunctionType(const CIRGenFunctionInfo &info);

@@ -86,6 +86,9 @@ public:
                const clang::CodeGenOptions &cgo);
   ~CIRGenerator() override;
   void Initialize(clang::ASTContext &astContext) override;
+  /// Before emitting declarations, select native parameter passing instead of
+  /// retaining source-level parameter objects for semantic CIR consumers.
+  void enableNativeParameterPassing();
   void InitializeSema(clang::Sema &sema) override;
   void ForgetSema() override;
   bool HandleTopLevelDecl(clang::DeclGroupRef group) override;
