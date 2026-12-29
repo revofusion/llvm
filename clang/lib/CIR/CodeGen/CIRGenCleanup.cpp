@@ -102,6 +102,9 @@ public:
     return false;
   }
   bool VisitMaterializeTemporaryExpr(MaterializeTemporaryExpr *e) {
+    if (e->getStorageDuration() == SD_Automatic &&
+        e->getType().isDestructedType() != QualType::DK_none)
+      foundDestructor = true;
     foundLifetime |= cgf.shouldEndTemporaryLifetime(e);
     return true;
   }
@@ -1323,6 +1326,17 @@ void CIRGenFunction::FullExprCleanupScope::exit(
     ArrayRef<mlir::Value *> valuesToReload) {
   assert(!exited && "FullExprCleanupScope::exit called twice");
   exited = true;
+
+  auto &flags = cgf.deferredConditionalDeactivationFlags;
+  if (flags.size() > oldDeferredCondDeactSize) {
+    mlir::Location loc = cgf.builder.getUnknownLoc();
+    if (cgf.haveInsertPoint() &&
+        !cgf.builder.getInsertionBlock()->mightHaveTerminator()) {
+      for (size_t i = flags.size(); i > oldDeferredCondDeactSize; --i)
+        cgf.builder.createFlagStore(loc, false, flags[i - 1].getPointer());
+    }
+    flags.truncate(oldDeferredCondDeactSize);
+  }
 
   cleanups.forceCleanup(valuesToReload);
 }

@@ -2235,8 +2235,7 @@ static Address createReferenceTemporary(CIRGenFunction &cgf,
     mlir::OpBuilder::InsertPoint ip;
     if (extDeclAlloca) {
       ip = {extDeclAlloca->getBlock(), extDeclAlloca->getIterator()};
-    } else if (cgf.isInConditionalBranch() &&
-               m->getStorageDuration() == SD_FullExpression) {
+    } else if (cgf.isInConditionalBranch()) {
       // Place in the function entry block so the alloca dominates both
       // regions of any enclosing cir.cleanup.scope.  The default path
       // would use curLexScope which may be a ternary branch.
@@ -3616,7 +3615,8 @@ CIRGenFunction::emitConditionalBlocks(const AbstractConditionalOperator *e,
     {
       // Emit any cleanups that were needed on this branch so we can spill
       // and reload the return value.
-      CIRGenFunction::RunCleanupsScope branchCleanups(*this);
+      CIRGenFunction::RunCleanupsScope branchCleanups(
+          *this, /*promoteLifetimeExtended=*/false);
       assert(!cir::MissingFeatures::incrementProfileCounter());
       eval.beginEvaluation();
       resultLV = branchGenFunc(*this, expr);

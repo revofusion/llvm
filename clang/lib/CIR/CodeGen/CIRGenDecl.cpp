@@ -1451,8 +1451,22 @@ void CIRGenFunction::pushLifetimeExtendedDestroy(CleanupKind cleanupKind,
                                                  Address addr, QualType type,
                                                  Destroyer *destroyer,
                                                  bool useEHCleanupForArray) {
+  assert(!cir::MissingFeatures::useEHCleanupForArray());
   if (isInConditionalBranch()) {
-    cgm.errorNYI("conditional lifetime-extended destroy");
+    // Protect against exceptions or early exits before the end of the current
+    // full-expression via the outermost conditional's cleanup scope, and clear
+    // that flag when the enclosing FullExprCleanupScope completes normally.
+    PendingCleanupEntry *deactEntry =
+        pushFullExprCleanup<DestroyObject>(cleanupKind, addr, type, destroyer);
+    assert(deactEntry && deactEntry->activeFlag.isValid() &&
+           "conditional lifetime-extended destroy needs deactivation flag");
+    deferredConditionalDeactivationFlags.push_back(deactEntry->activeFlag);
+
+    // Push a separate conditional cleanup with its own active flag to be
+    // promoted onto the enclosing scope's EH stack after the full-expression.
+    Address lifetimeExtFlag = createCleanupActiveFlag();
+    pushCleanupAfterFullExpr(cleanupKind, addr, type, destroyer,
+                             lifetimeExtFlag);
     return;
   }
 
@@ -1460,8 +1474,6 @@ void CIRGenFunction::pushLifetimeExtendedDestroy(CleanupKind cleanupKind,
   // deactivated before being popped from the stack.
   pushDestroyAndDeferDeactivation(cleanupKind, addr, type, destroyer,
                                   useEHCleanupForArray);
-
-  assert(!cir::MissingFeatures::useEHCleanupForArray());
 
   pushCleanupAfterFullExpr(cleanupKind, addr, type, destroyer);
 }

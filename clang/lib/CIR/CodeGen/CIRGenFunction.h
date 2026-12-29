@@ -122,6 +122,11 @@ public:
 
   llvm::SmallVector<PendingCleanupEntry> deferredConditionalCleanupStack;
 
+  /// Active flags for conditional lifetime-extended cleanups that guard
+  /// against throws/early exits before the enclosing full-expression finishes.
+  /// Cleared to false when the enclosing FullExprCleanupScope completes.
+  llvm::SmallVector<Address> deferredConditionalDeactivationFlags;
+
   /// Whether a region of cir.await is being emitted.
   bool inAwaitRegion = false;
 
@@ -1305,8 +1310,10 @@ public:
   /// When the enclosing RunCleanupsScope exits, popCleanupBlocks promotes these
   /// entries onto the EH scope stack for the enclosing scope.
   void pushCleanupAfterFullExpr(CleanupKind kind, Address addr, QualType type,
-                                Destroyer *destroyer) {
-    lifetimeExtendedCleanupStack.push_back({kind, addr, type, destroyer});
+                                Destroyer *destroyer,
+                                Address activeFlag = Address::invalid()) {
+    lifetimeExtendedCleanupStack.push_back(
+        {kind, addr, type, destroyer, activeFlag});
   }
 
   /// Enters a new scope for capturing cleanups, all of which
@@ -1318,6 +1325,7 @@ public:
 
   protected:
     bool performCleanup;
+    bool promoteLifetimeExtended;
     bool oldDidCallStackSave;
 
   private:
@@ -1329,8 +1337,10 @@ public:
 
   public:
     /// Enter a new cleanup scope.
-    explicit RunCleanupsScope(CIRGenFunction &cgf)
-        : deactivateCleanups(cgf), performCleanup(true), cgf(cgf) {
+    explicit RunCleanupsScope(CIRGenFunction &cgf,
+                              bool promoteLifetimeExtended = true)
+        : deactivateCleanups(cgf), performCleanup(true),
+          promoteLifetimeExtended(promoteLifetimeExtended), cgf(cgf) {
       cleanupStackDepth = cgf.ehStack.stable_begin();
       lifetimeExtendedCleanupStackSize =
           cgf.lifetimeExtendedCleanupStack.size();
@@ -1351,8 +1361,9 @@ public:
     void forceCleanup(ArrayRef<mlir::Value *> valuesToReload = {}) {
       if (!performCleanup) {
         assert(!hasPendingCleanups() &&
-               cgf.lifetimeExtendedCleanupStack.size() ==
-                   lifetimeExtendedCleanupStackSize &&
+               (!promoteLifetimeExtended ||
+                cgf.lifetimeExtendedCleanupStack.size() ==
+                    lifetimeExtendedCleanupStackSize) &&
                cgf.deferredDeactivationCleanupStack.size() ==
                    deactivateCleanups.oldDeactivateCleanupStackSize &&
                "cleanup registered after its scope was forced");
@@ -1403,8 +1414,11 @@ public:
       // pop cir.cleanup.scope ops); they already dominate the post-scope
       // insertion point on their own.
       if (didSpillAny) {
-        cgf.popCleanupBlocks(cleanupStackDepth,
-                             lifetimeExtendedCleanupStackSize);
+        if (promoteLifetimeExtended)
+          cgf.popCleanupBlocks(cleanupStackDepth,
+                               lifetimeExtendedCleanupStackSize);
+        else
+          cgf.popCleanupBlocks(cleanupStackDepth);
 
         // Reload the spilled values now that all cleanup popping (and
         // promotion of any lifetime-extended cleanups onto the EH stack) is
@@ -1415,8 +1429,12 @@ public:
           *valPtr = cgf.builder.createLoad(valPtr->getLoc(), addr);
         }
       } else {
-        cgf.popCleanupBlocks(cleanupStackDepth,
-                             lifetimeExtendedCleanupStackSize, valuesToReload);
+        if (promoteLifetimeExtended)
+          cgf.popCleanupBlocks(cleanupStackDepth,
+                               lifetimeExtendedCleanupStackSize,
+                               valuesToReload);
+        else
+          cgf.popCleanupBlocks(cleanupStackDepth, valuesToReload);
       }
 
       performCleanup = false;
@@ -1463,12 +1481,15 @@ public:
     /// A full-expression inside a branch, such as a default member
     /// initializer, runs its cleanups at its own end.
     llvm::SaveAndRestore<ConditionalEvaluation *> outermostConditional;
+    size_t oldDeferredCondDeactSize;
     RunCleanupsScope cleanups;
     bool exited = false;
 
   public:
     explicit FullExprCleanupScope(CIRGenFunction &cgf)
         : cgf(cgf), outermostConditional(cgf.outermostConditional, nullptr),
+          oldDeferredCondDeactSize(
+              cgf.deferredConditionalDeactivationFlags.size()),
           cleanups(cgf) {}
 
     void exit(ArrayRef<mlir::Value *> valuesToReload = {});
@@ -1616,7 +1637,10 @@ public:
     cir::TryOp getClosestTryParent();
     void setAsGlobalInit() { scopeKind = Kind::GlobalInit; }
     void setAsSwitch() { scopeKind = Kind::Switch; }
-    void setAsTernary() { scopeKind = Kind::Ternary; }
+    void setAsTernary() {
+      scopeKind = Kind::Ternary;
+      promoteLifetimeExtended = false;
+    }
     void setAsTry(cir::TryOp op) {
       scopeKind = Kind::Try;
       tryOp = op;
