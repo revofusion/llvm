@@ -4129,7 +4129,7 @@ void CIRGenModule::setConditionalExprMetadata(
         if (mlir::isa<cir::YieldOp>(term))
           return true;
         if (mlir::isa<cir::UnreachableOp, cir::TrapOp, cir::ReturnOp,
-                      cir::ResumeOp, cir::ResumeFlatOp, cir::TryThrowOp>(term))
+                      cir::ResumeOp, cir::ResumeFlatOp>(term))
           continue;
         if (mlir::isa<cir::BrOp, cir::BrCondOp>(term)) {
           for (mlir::Block *succ : term->getSuccessors()) {

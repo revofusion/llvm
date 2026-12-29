@@ -2044,8 +2044,10 @@ static bool maySkipOperand(const Expr *up, const Expr *child,
   if (const auto *oce = dyn_cast<CXXOperatorCallExpr>(up)) {
     if (!lang.CPlusPlus17)
       return false;
-    if (oce->isAssignmentOp() && oce->getNumArgs() == 2)
-      return child == oce->getArg(0) && mayLeaveExpression(oce->getArg(1));
+    if (oce->isAssignmentOp() && oce->getNumArgs() >= 2)
+      return child == oce->getArg(0) &&
+             llvm::any_of(llvm::drop_begin(oce->arguments(), 1),
+                          mayLeaveExpression);
     switch (oce->getOperator()) {
     case OO_LessLess:
     case OO_GreaterGreater:
@@ -2053,9 +2055,9 @@ static bool maySkipOperand(const Expr *up, const Expr *child,
     case OO_PipePipe:
     case OO_Comma:
     case OO_ArrowStar:
-    case OO_Subscript:
       return oce->getNumArgs() == 2 && child == oce->getArg(1) &&
              mayLeaveExpression(oce->getArg(0));
+    case OO_Subscript:
     case OO_Call:
       return oce->getNumArgs() >= 1 && child != oce->getArg(0) &&
              child != oce->getCallee() && mayLeaveExpression(oce->getArg(0));
