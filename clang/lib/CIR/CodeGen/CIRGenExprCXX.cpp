@@ -1294,10 +1294,10 @@ void CIRGenFunction::emitNewArrayInitializer(
         if (!mlir::isa<cir::ArrayType>(initType))
           initType = cir::ArrayType::get(initType, numRemainingElements);
       } else {
-        cgm.errorNYI(e->getSourceRange(),
-                     "emitNewArrayInitializer: numRemainingElements with "
-                     "non-constant count");
-        return;
+        mlir::Location loc = getLoc(e->getSourceRange());
+        mlir::Value initEltsVal =
+            builder.getConstInt(loc, numElements.getType(), initListElements);
+        numElements = builder.createSub(loc, numElements, initEltsVal);
       }
     }
 
@@ -1355,13 +1355,39 @@ void CIRGenFunction::emitNewArrayInitializer(
     }
   }
 
-  // The rest of this has to go through the rest of the initializer, generating
-  // a loop with cleanups/destruction/etc. See the test
-  // 'check_array_value_init'(currently disabled) in
-  // CodeGenCXX/new-array-init.cpp when we get more of this implemented.
-  cgm.errorNYI(init->getSourceRange(),
-               "emitNewArrayInitializer: unsupported initializer");
-  return;
+  // Emit a loop over any remaining elements (e.g. aggregate array fillers with
+  // default member initializers), maintaining partial-array EH cleanup and
+  // per-element full-expression cleanups (C++ [class.temporary]p4).
+  mlir::Location loc = getLoc(init->getSourceRange());
+  mlir::Value remaining = numElements;
+  if (initListElements) {
+    mlir::Value initEltsVal =
+        builder.getConstInt(loc, remaining.getType(), initListElements);
+    remaining = builder.createSub(loc, remaining, initEltsVal);
+  }
+  CharUnits elementSize = getContext().getTypeSizeInChars(elementType);
+  CharUnits elementAlign =
+      beginPtr.getAlignment().alignmentOfArrayElement(elementSize);
+  mlir::Type cirElementType = convertTypeForMem(elementType);
+  if (dtorKind && !endOfInit.isValid()) {
+    Address firstElement = beginPtr.withElementType(builder, cirElementType);
+    endOfInit = createTempAlloca(firstElement.getType(), getPointerAlign(), loc,
+                                 "arrayinit.endOfInit");
+    pushIrregularPartialArrayCleanup(
+        firstElement.getPointer(), endOfInit, elementType, elementAlign,
+        getDestroyer(dtorKind), std::nullopt);
+  }
+  setEndOfInit(loc);
+  Address loopBegin(
+      builder.createPtrBitcast(curPtr.getPointer(), cirElementType),
+      cirElementType, elementAlign);
+  emitArrayElementLoop(loc, loopBegin, remaining, [&](Address element) {
+    if (endOfInit.isValid())
+      builder.createStore(loc, element.getPointer(), endOfInit);
+    RunCleanupsScope elementScope(*this);
+    storeAnyExprIntoOneUnit(*this, init, init->getType(), element,
+                            AggValueSlot::DoesNotOverlap);
+  });
 }
 
 static void emitNewInitializer(CIRGenFunction &cgf, const CXXNewExpr *e,
