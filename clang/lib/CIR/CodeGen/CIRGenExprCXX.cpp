@@ -1384,9 +1384,15 @@ void CIRGenFunction::emitNewArrayInitializer(
   emitArrayElementLoop(loc, loopBegin, remaining, [&](Address element) {
     if (endOfInit.isValid())
       builder.createStore(loc, element.getPointer(), endOfInit);
-    RunCleanupsScope elementScope(*this);
+    FullExprCleanupScope elementScope(*this);
     storeAnyExprIntoOneUnit(*this, init, init->getType(), element,
                             AggValueSlot::DoesNotOverlap);
+    if (endOfInit.isValid()) {
+      mlir::Value one = builder.getConstInt(loc, remaining.getType(), 1);
+      mlir::Value next =
+          builder.createPtrStride(loc, element.getPointer(), one);
+      builder.createStore(loc, next, endOfInit);
+    }
   });
 }
 

@@ -1020,10 +1020,15 @@ void CIRGenFunction::emitCXXAggrConstructorCall(
         // expressions before the cir.yield that ends this element iteration
         // (C++ [class.temporary]p4), so cir.cleanup.scope closes inside the
         // cir.array.ctor body block and restores builder before cir.yield.
-        RunCleanupsScope elementScope(*this);
+        FullExprCleanupScope elementScope(*this);
         emitCXXConstructorCall(ctor, Ctor_Complete,
                                /*ForVirtualBase=*/false,
                                /*Delegating=*/false, currAVS, e);
+        if (endOfInit.isValid()) {
+          mlir::Value one = builder.getSignedInt(l, 1, /*width=*/32);
+          mlir::Value next = builder.createPtrStride(l, arg, one);
+          builder.createStore(l, next, endOfInit);
+        }
       }
       cir::YieldOp::create(b, l);
     };

@@ -3426,7 +3426,8 @@ mlir::Value ScalarExprEmitter::VisitAbstractConditionalOperator(
     {
       // Emit any cleanups that were needed on this branch so we can spill
       // and reload the return value.
-      CIRGenFunction::RunCleanupsScope branchCleanups(cgf);
+      CIRGenFunction::RunCleanupsScope branchCleanups(
+          cgf, /*promoteLifetimeExtended=*/false);
       assert(!cir::MissingFeatures::incrementProfileCounter());
       eval.beginEvaluation();
       branch = Visit(expr);

@@ -2353,6 +2353,21 @@ static void pushTemporaryCleanup(CIRGenFunction &cgf,
     break;
 
   case SD_Automatic:
+    if (const auto *fd = dyn_cast_or_null<FieldDecl>(m->getExtendingDecl())) {
+      const auto *ctor = dyn_cast_or_null<CXXConstructorDecl>(cgf.curCodeDecl);
+      const bool isOwnCtorMember =
+          ctor && fd->getParent() == ctor->getParent() &&
+          (!cgf.cxxDefaultInitExprThis.isValid() ||
+           cgf.cxxDefaultInitExprThis.getPointer() == cgf.cxxThisValue);
+      if (!isOwnCtorMember) {
+        // A temporary bound to a reference member of a non-variable aggregate
+        // (such as `new S[k]{}` or temporary `S{}`) is not lifetime-extended
+        // past the full-expression (C++ [class.temporary]p6).
+        cgf.pushDestroy(NormalAndEHCleanup, referenceTemporary, e->getType(),
+                        CIRGenFunction::destroyCXXObject);
+        break;
+      }
+    }
     cgf.pushLifetimeExtendedDestroy(
         NormalAndEHCleanup, referenceTemporary, e->getType(),
         CIRGenFunction::destroyCXXObject, cgf.getLangOpts().Exceptions);

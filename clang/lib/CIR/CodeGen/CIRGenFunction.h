@@ -1486,11 +1486,12 @@ public:
     bool exited = false;
 
   public:
-    explicit FullExprCleanupScope(CIRGenFunction &cgf)
+    explicit FullExprCleanupScope(CIRGenFunction &cgf,
+                                  bool promoteLifetimeExtended = true)
         : cgf(cgf), outermostConditional(cgf.outermostConditional, nullptr),
           oldDeferredCondDeactSize(
               cgf.deferredConditionalDeactivationFlags.size()),
-          cleanups(cgf) {}
+          cleanups(cgf, promoteLifetimeExtended) {}
 
     void exit(ArrayRef<mlir::Value *> valuesToReload = {});
 

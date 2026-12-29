@@ -16953,9 +16953,40 @@ TreeTransform<Derived>::TransformCXXParenListInitExpr(CXXParenListInitExpr *E) {
 
   bool ArgChanged = false;
 
-  if (getDerived().TransformExprs(InitExprs.data(), InitExprs.size(), true,
-                                  TransformedInits, &ArgChanged))
-    return ExprError();
+  for (Expr *Init : InitExprs) {
+    if (auto *DIE = dyn_cast<CXXDefaultInitExpr>(Init)) {
+      FieldDecl *Field = cast_or_null<FieldDecl>(
+          getDerived().TransformDecl(DIE->getBeginLoc(), DIE->getField()));
+      if (!Field)
+        return ExprError();
+
+      ExprResult Sub;
+      if (!getDerived().AlwaysRebuild() && Field == DIE->getField() &&
+          DIE->getUsedContext() == SemaRef.CurContext) {
+        Sub = DIE;
+      } else {
+        EnterExpressionEvaluationContext RebuildDefaultInit(
+            SemaRef, Sema::ExpressionEvaluationContext::PotentiallyEvaluated);
+        SemaRef.currentEvaluationContext().RebuildDefaultArgOrDefaultInit =
+            true;
+        SemaRef.currentEvaluationContext().DelayedDefaultInitializationContext =
+            SemaRef.parentEvaluationContext()
+                .DelayedDefaultInitializationContext;
+        SemaRef.currentEvaluationContext().InLifetimeExtendingContext =
+            SemaRef.parentEvaluationContext().InLifetimeExtendingContext;
+        Sub = SemaRef.BuildCXXDefaultInitExpr(DIE->getExprLoc(), Field,
+                                              /*ForAggregateInit=*/true);
+      }
+      if (Sub.isInvalid())
+        return ExprError();
+      if (Sub.get() != Init)
+        ArgChanged = true;
+      TransformedInits.push_back(Sub.get());
+    } else if (getDerived().TransformExprs(&Init, 1, true, TransformedInits,
+                                           &ArgChanged)) {
+      return ExprError();
+    }
+  }
 
   if (!getDerived().AlwaysRebuild() && !ArgChanged && T == E->getType())
     return E;

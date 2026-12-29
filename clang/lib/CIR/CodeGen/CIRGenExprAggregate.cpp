@@ -997,23 +997,29 @@ void AggExprEmitter::emitArrayInit(Address destPtr, cir::ArrayType arrayTy,
             idx = cir::PtrDiffOp::create(b, loc, cgf.ptrDiffTy, currentElement,
                                          begin);
 
-          CIRGenFunction::ArrayInitLoopExprScope loopExprScope(
-              cgf, setArrayInitLoopExprScope, idx);
-
-          if (arrayFiller)
-            emitInitializationToLValue(arrayFiller, elementLV);
-          else
-            emitNullInitializationToLValue(loc, elementLV);
-
-          // Advance pointer and store them to temporary variable
+          // Advance pointer before entering the element full-expression scope
+          // so nextElement dominates both endOfInit and the loop cursor store.
           cir::ConstantOp one = builder.getConstInt(
               loc, mlir::cast<cir::IntType>(cgf.ptrDiffTy), 1);
           auto nextElement = cir::PtrStrideOp::create(
               builder, loc, cirElementPtrType, currentElement, one);
 
-          // Tell the EH cleanup that we finished with the last element.
-          if (endOfInit.isValid())
-            builder.createStore(loc, nextElement, endOfInit);
+          {
+            CIRGenFunction::ArrayInitLoopExprScope loopExprScope(
+                cgf, setArrayInitLoopExprScope, idx);
+            CIRGenFunction::FullExprCleanupScope elementScope(
+                cgf, /*promoteLifetimeExtended=*/false);
+
+            if (arrayFiller)
+              emitInitializationToLValue(arrayFiller, elementLV);
+            else
+              emitNullInitializationToLValue(loc, elementLV);
+
+            // Tell the EH cleanup that we finished with this element before
+            // running temporary destructors, which may throw ([except.ctor]p2).
+            if (endOfInit.isValid())
+              builder.createStore(loc, nextElement, endOfInit);
+          }
 
           cgf.emitStoreThroughLValue(RValue::get(nextElement), tmpLV);
 

@@ -67,6 +67,14 @@ public:
       return TraverseStmt(filler);
     return true;
   }
+  bool TraverseCXXParenListInitExpr(CXXParenListInitExpr *initializer) {
+    for (Expr *init : initializer->getInitExprs())
+      if (!TraverseStmt(init))
+        return false;
+    if (Expr *filler = initializer->getArrayFiller())
+      return TraverseStmt(filler);
+    return true;
+  }
   bool TraverseDecl(Decl *declaration) {
     if (llvm::isa_and_nonnull<FunctionDecl, RecordDecl>(declaration))
       return true;
@@ -106,9 +114,11 @@ public:
     return false;
   }
   bool VisitMaterializeTemporaryExpr(MaterializeTemporaryExpr *e) {
-    if (e->getStorageDuration() == SD_Automatic &&
-        e->getType().isDestructedType() != QualType::DK_none)
-      foundDestructor = true;
+    if (e->getStorageDuration() == SD_Automatic) {
+      const Expr *inner = e->getSubExpr()->skipRValueSubobjectAdjustments();
+      if (inner->getType().isDestructedType() != QualType::DK_none)
+        foundDestructor = true;
+    }
     foundLifetime |= cgf.shouldEndTemporaryLifetime(e);
     return true;
   }
@@ -126,6 +136,14 @@ public:
       e = e->getSemanticForm();
     if (!e || !TraverseSynOrSemInitListExpr(e))
       return false;
+    if (Expr *filler = e->getArrayFiller())
+      return TraverseStmt(filler);
+    return true;
+  }
+  bool TraverseCXXParenListInitExpr(CXXParenListInitExpr *e) {
+    for (Expr *init : e->getInitExprs())
+      if (!TraverseStmt(init))
+        return false;
     if (Expr *filler = e->getArrayFiller())
       return TraverseStmt(filler);
     return true;
