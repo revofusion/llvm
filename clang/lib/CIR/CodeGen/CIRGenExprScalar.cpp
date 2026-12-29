@@ -2020,29 +2020,61 @@ static bool mayLeaveExpression(const Stmt *s) {
 
 // Do not move a check across an operand which must run first and may
 // prevent an access. Logical and conditional arms have their own regions.
-static bool maySkipOperand(const Expr *up, const Expr *child, bool cxx) {
+static bool maySkipOperand(const Expr *up, const Expr *child,
+                           const LangOptions &lang) {
+  auto earlierMayLeave = [&](auto range) {
+    for (const Stmt *s : range) {
+      if (s == child)
+        return false;
+      if (s && mayLeaveExpression(s))
+        return true;
+    }
+    return false;
+  };
   if (const auto *bo = dyn_cast<BinaryOperator>(up)) {
     if (bo->getOpcode() == BO_Comma ||
-        (cxx && (bo->isShiftOp() || bo->isPtrMemOp())))
+        (lang.CPlusPlus17 && (bo->isShiftOp() || bo->isPtrMemOp())))
       return child == bo->getRHS() && mayLeaveExpression(bo->getLHS());
-    return cxx && bo->isAssignmentOp() && child == bo->getLHS() &&
+    return lang.CPlusPlus17 && bo->isAssignmentOp() && child == bo->getLHS() &&
            mayLeaveExpression(bo->getRHS());
   }
-  if (!cxx)
-    return false;
-  // The callee precedes the arguments, but ordinary arguments can run
-  // in either order. Overloaded operators follow operator syntax instead.
-  if (const auto *call = dyn_cast<CallExpr>(up);
-      call && !isa<CXXOperatorCallExpr>(up))
-    return child != call->getCallee() && mayLeaveExpression(call->getCallee());
-  if (const auto *ctor = dyn_cast<CXXConstructExpr>(up);
-      ctor && !ctor->isListInitialization())
-    return false;
-  // Be conservative for other C++ forms, including subscripts, overloaded
-  // operators and braced initializers.
-  for (const Stmt *s : up->children())
-    if (s && s != child && mayLeaveExpression(s))
-      return true;
+  if (const auto *ase = dyn_cast<ArraySubscriptExpr>(up))
+    return lang.CPlusPlus17 && child == ase->getRHS() &&
+           mayLeaveExpression(ase->getLHS());
+  if (const auto *oce = dyn_cast<CXXOperatorCallExpr>(up)) {
+    if (!lang.CPlusPlus17)
+      return false;
+    if (oce->isAssignmentOp() && oce->getNumArgs() == 2)
+      return child == oce->getArg(0) && mayLeaveExpression(oce->getArg(1));
+    switch (oce->getOperator()) {
+    case OO_LessLess:
+    case OO_GreaterGreater:
+    case OO_AmpAmp:
+    case OO_PipePipe:
+    case OO_Comma:
+    case OO_ArrowStar:
+    case OO_Subscript:
+      return oce->getNumArgs() == 2 && child == oce->getArg(1) &&
+             mayLeaveExpression(oce->getArg(0));
+    case OO_Call:
+      return oce->getNumArgs() >= 1 && child != oce->getArg(0) &&
+             child != oce->getCallee() && mayLeaveExpression(oce->getArg(0));
+    default:
+      return false;
+    }
+  }
+  if (const auto *call = dyn_cast<CallExpr>(up))
+    return lang.CPlusPlus17 && child != call->getCallee() &&
+           mayLeaveExpression(call->getCallee());
+  if (const auto *ctor = dyn_cast<CXXConstructExpr>(up))
+    return lang.CPlusPlus11 && ctor->isListInitialization() &&
+           earlierMayLeave(ctor->arguments());
+  if (const auto *ile = dyn_cast<InitListExpr>(up))
+    return lang.CPlusPlus11 && earlierMayLeave(ile->inits());
+  if (const auto *plie = dyn_cast<CXXParenListInitExpr>(up))
+    return lang.CPlusPlus20 && earlierMayLeave(plie->getInitExprs());
+  if (const auto *ne = dyn_cast<CXXNewExpr>(up))
+    return child == ne->getInitializer();
   return false;
 }
 
@@ -2084,7 +2116,7 @@ void CIRGenFunction::emitUnsequencedCheck(const Expr *e) {
           auto canReachSite = [&](const Expr *access) {
             while (access != p) {
               const Expr *up = parent.lookup(access);
-              if (maySkipOperand(up, access, getLangOpts().CPlusPlus))
+              if (maySkipOperand(up, access, getLangOpts()))
                 return false;
               access = up;
             }
