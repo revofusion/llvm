@@ -7776,7 +7776,8 @@ public:
   /// Emit a warning for all pending noderef expressions that we recorded.
   void WarnOnPendingNoDerefs(ExpressionEvaluationContextRecord &Rec);
 
-  ExprResult BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field);
+  ExprResult BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field,
+                                     bool ForAggregateInit = false);
 
   /// Instantiate or parse a C++ default argument expression as necessary.
   /// Return true on error.

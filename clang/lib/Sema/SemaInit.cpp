@@ -829,7 +829,8 @@ void InitListChecker::FillInEmptyInitForField(unsigned Init, FieldDecl *Field,
                 .DelayedDefaultInitializationContext;
         SemaRef.currentEvaluationContext().InLifetimeExtendingContext =
             SemaRef.parentEvaluationContext().InLifetimeExtendingContext;
-        DIE = SemaRef.BuildCXXDefaultInitExpr(Loc, Field);
+        DIE = SemaRef.BuildCXXDefaultInitExpr(Loc, Field,
+                                              /*ForAggregateInit=*/true);
       }
       if (DIE.isInvalid()) {
         hadError = true;
@@ -6133,8 +6134,21 @@ static void TryOrBuildParenListInitialization(
             // C++ [dcl.init]p16.6.2.2
             //   The remaining elements are initialized with their default
             //   member initializers, if any
-            ExprResult DIE = S.BuildCXXDefaultInitExpr(
-                Kind.getParenOrBraceRange().getEnd(), FD);
+            ExprResult DIE;
+            {
+              EnterExpressionEvaluationContext RebuildDefaultInit(
+                  S, Sema::ExpressionEvaluationContext::PotentiallyEvaluated);
+              S.currentEvaluationContext().RebuildDefaultArgOrDefaultInit =
+                  true;
+              S.currentEvaluationContext().DelayedDefaultInitializationContext =
+                  S.parentEvaluationContext()
+                      .DelayedDefaultInitializationContext;
+              S.currentEvaluationContext().InLifetimeExtendingContext =
+                  S.parentEvaluationContext().InLifetimeExtendingContext;
+              DIE = S.BuildCXXDefaultInitExpr(
+                  Kind.getParenOrBraceRange().getEnd(), FD,
+                  /*ForAggregateInit=*/true);
+            }
             if (DIE.isInvalid())
               return;
             S.checkInitializerLifetime(SubEntity, DIE.get());

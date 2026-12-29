@@ -5852,7 +5852,8 @@ static FieldDecl *FindFieldDeclInstantiationPattern(const ASTContext &Ctx,
   return cast<FieldDecl>(*Rng.begin());
 }
 
-ExprResult Sema::BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field) {
+ExprResult Sema::BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field,
+                                         bool ForAggregateInit) {
   assert(Field->hasInClassInitializer());
 
   CXXThisScopeRAII This(*this, Field->getParent(), Qualifiers());
@@ -5908,7 +5909,8 @@ ExprResult Sema::BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field) {
       isa_and_present<ExprWithCleanups>(Field->getInClassInitializer());
   if (Field->getInClassInitializer() &&
       !Field->getInClassInitializer()->containsErrors() &&
-      (V.HasImmediateCalls || (NeedRebuild && ContainsAnyTemporaries))) {
+      (V.HasImmediateCalls ||
+       ((NeedRebuild || ForAggregateInit) && ContainsAnyTemporaries))) {
     ExprEvalContexts.back().DelayedDefaultInitializationContext = {Loc, Field,
                                                                    CurContext};
     ExprEvalContexts.back().IsCurrentlyCheckingDefaultArgumentOrInitializer =
@@ -5938,17 +5940,30 @@ ExprResult Sema::BuildCXXDefaultInitExpr(SourceLocation Loc, FieldDecl *Field) {
       runWithSufficientStackSpace(Loc, [&] {
         MarkDeclarationsReferencedInExpr(E, /*SkipLocalVariables=*/false);
       });
-    if (isInLifetimeExtendingContext())
-      DiscardCleanupsInEvaluationContext();
-    // C++11 [class.base.init]p7:
-    //   The initialization of each base and member constitutes a
-    //   full-expression.
-    ExprResult Res = ActOnFinishFullExpr(E, /*DiscardedValue=*/false);
-    if (Res.isInvalid()) {
-      Field->setInvalidDecl();
-      return ExprError();
+    if (ForAggregateInit) {
+      // C++ [intro.execution]p5: a default member initializer evaluated as
+      // part of aggregate initialization is not a separate full-expression;
+      // its temporaries live until the end of the enclosing full-expression.
+      if (auto *EWC = dyn_cast<ExprWithCleanups>(E)) {
+        Cleanup.setExprNeedsCleanups(EWC->cleanupsHaveSideEffects());
+        for (const auto &Obj : EWC->getObjects())
+          ExprCleanupObjects.push_back(Obj);
+        E = EWC->getSubExpr();
+      }
+      Init = E;
+    } else {
+      if (isInLifetimeExtendingContext())
+        DiscardCleanupsInEvaluationContext();
+      // C++11 [class.base.init]p7:
+      //   The initialization of each base and member constitutes a
+      //   full-expression.
+      ExprResult Res = ActOnFinishFullExpr(E, /*DiscardedValue=*/false);
+      if (Res.isInvalid()) {
+        Field->setInvalidDecl();
+        return ExprError();
+      }
+      Init = Res.get();
     }
-    Init = Res.get();
 
     return CXXDefaultInitExpr::Create(Context, InitializationContext->Loc,
                                       Field, InitializationContext->Context,
