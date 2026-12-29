@@ -61,7 +61,11 @@ public:
   bool TraverseInitListExpr(InitListExpr *initializer) {
     if (!initializer->isSemanticForm())
       initializer = initializer->getSemanticForm();
-    return initializer && TraverseSynOrSemInitListExpr(initializer);
+    if (!initializer || !TraverseSynOrSemInitListExpr(initializer))
+      return false;
+    if (Expr *filler = initializer->getArrayFiller())
+      return TraverseStmt(filler);
+    return true;
   }
   bool TraverseDecl(Decl *declaration) {
     if (llvm::isa_and_nonnull<FunctionDecl, RecordDecl>(declaration))
@@ -116,6 +120,15 @@ public:
   }
   bool VisitCXXDefaultInitExpr(CXXDefaultInitExpr *e) {
     return TraverseStmt(e->getExpr());
+  }
+  bool TraverseInitListExpr(InitListExpr *e) {
+    if (!e->isSemanticForm())
+      e = e->getSemanticForm();
+    if (!e || !TraverseSynOrSemInitListExpr(e))
+      return false;
+    if (Expr *filler = e->getArrayFiller())
+      return TraverseStmt(filler);
+    return true;
   }
 
   // Don't cross evaluation-context boundaries.
